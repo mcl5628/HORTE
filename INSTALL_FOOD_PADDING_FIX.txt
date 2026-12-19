@@ -1,0 +1,33 @@
+HORTE - FOODS INTERNAL PADDING FIX
+==================================
+
+This is a presentation-only update for the Foods / Food Calculator screen.
+It is based on the Food Report & Stock Warnings version of HORTE.
+
+WHAT IT CHANGES
+- Adds consistent inner padding to the Daily food issue report card.
+- Insets the warning banners so they no longer touch the card edges.
+- Adds breathing room around staff/plucker totals, food quantity inputs,
+  source reference, notes, confirmation notice and submit button.
+- Refines spacing of the food calculator item cards and past-report cards.
+- Improves tablet/mobile layouts, including compact screens at 320 px.
+- Keeps the approved report's existing printer-friendly layout.
+
+INSTALL ON WINDOWS
+1. Stop the running HORTE server using Ctrl+C.
+2. Extract this ZIP.
+3. Copy its 'app' folder into your existing HORTE_Estate_Manager folder,
+   e.g. C:\HORTE\HORTE_Estate_Manager. Confirm replacing app\globals.css.
+4. Restart from the project folder: npm run dev
+5. In the browser, hard-refresh with Ctrl+F5 and open Foods.
+
+No npm install needed. No database migrations.
+No changes to stored data, calculations, approvals or permissions.
+Do not delete the data folder or .env.local.
+
+VERIFICATION
+CSS-only patch (app/globals.css). Rendered a representative food form
+with Chromium and checked widths: 1440, 1024, 768, 390 and 320 px.
+The document had no horizontal overflow at those sizes.
+The preview was static; a full Next.js build and live application session
+were not performed for this patch.

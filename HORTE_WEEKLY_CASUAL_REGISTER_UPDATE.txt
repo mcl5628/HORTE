@@ -1,0 +1,57 @@
+HORTE ESTATE MANAGER - WEEKLY CASUAL REGISTER UPDATE
+===================================================
+For the existing local Next.js project (HORTE_Estate_Manager), including the
+logo and print-stamp updates. No new npm dependencies are required.
+
+INSTALL ON WINDOWS
+1. Stop HORTE (Ctrl+C in the PowerShell window running the server).
+2. In the project folder, run npm run backup if you already have estate data.
+   Keep that backup private. Also keep a copy of your current project files.
+3. Extract this ZIP. Copy app, components, drizzle, lib and tests into your
+   existing project folder (e.g. C:\HORTE\HORTE_Estate_Manager).
+   Choose Replace files in the destination. Do not delete the existing folders.
+4. Run npm run dev. Open http://127.0.0.1:3000 and sign in as the clerk.
+   SQLite automatically applies the new migration. No manual database commands.
+   If using production mode, run npm run build and then npm start instead.
+5. Navigate to Daily register > Weekly casuals. Select Tea shamba, Coffee
+   or Hass avocado. Add full names (one per line). The ID is automatic.
+
+OPERATING RULES
+- Weekly workers belong to one field and recruitment week. Each field has
+  an independent sequence: TEA-001, CF-001 or HAS-001, then 002, 003, etc.
+- Recruitment opens Sunday at 18:00 (6 PM) Uganda time, and closes Tuesday
+  at 18:00. The exact evening times are the defaults chosen for this update.
+- Select a day on the left, then check workers present. All checkboxes are
+  initially unchecked. Check-in is allowed only on that working day, and only
+  before 08:00. At or after 08:00, only already-checked workers may be
+  unchecked. A removed check cannot be restored after the cutoff. Once the
+  day ends it is read-only. Approved payroll also locks attendance.
+- Sunday is off; no attendance can be checked on Sunday. The current roster
+  switches to the upcoming Monday at Sunday 18:00. Earlier weeks remain in
+  history and their internal worker identities are never reused.
+- Initial daily rate: UGX 5,000 for all three day-paid teams, effective on
+  the new policy start date. Dated manager rate changes remain available.
+  Previously scheduled later rates still apply when their effective date comes.
+- A checked day earns one daily wage; unchecked days earn zero. The Friday
+  estimate and Saturday actual payroll use the saved attendance automatically.
+  Manager must still verify work is complete before final payroll approval.
+- Tea pluckers' kilogram and staff attendance workflows remain separate.
+- Older day-paid records can be reviewed under Earlier casual records.
+  No old record, login, receipt, payment or approved payroll is deleted.
+- The new policy starts on the first eligible Monday: the current Monday if
+  installed on Monday or before Tuesday 18:00 with no conflicting work or final
+  payroll already recorded; otherwise the next Monday. This protects a week
+  already in progress. For a Friday installation, the next recruitment window
+  opens Sunday at 18:00. The register is intentionally locked until then.
+- Use the PC's correct date and time. The server enforces Uganda time (UTC+3)
+  independently of the phone or browser. The displayed clock uses device time.
+- The existing print seal is preserved. Print register prints the weekly sheet.
+- All worker rosters now belong only to the authenticated local estate.
+  No sample workspace or sample recruitment data is available.
+
+TESTING
+The project domain and local SQLite/server tests passed after compiling the
+TypeScript with the available global compiler. TSX syntax checks also passed.
+A full Next.js dependency-based production build/browser visual test was not
+run for this patch in the current environment. Run npm run build on your PC
+if you want to validate the complete production build before using the update.

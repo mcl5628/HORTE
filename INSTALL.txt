@@ -1,0 +1,9 @@
+HORTE FLEXIBLE PAY REQUISITION UPDATE
+
+1. Stop HORTE (Ctrl+C), run npm run backup in your existing HORTE project.
+2. Extract this ZIP into the existing HORTE_Estate_Manager project directory (where package.json is located). Merge folders and replace existing source files.
+3. KEEP your existing data, attachments, .env.local, and backups. This ZIP contains no database.
+4. Restart npm run dev. Refresh the web page (Ctrl+F5).
+5. Read FLEXIBLE_REQUISITION_UPDATE.md for the new approval, director submission, and supplementary requisition workflows.
+
+No new npm dependencies or database migration are required.

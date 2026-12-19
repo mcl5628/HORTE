@@ -1,0 +1,16 @@
+HORTE PREMIUM WATCH - UPDATE
+
+For an existing HORTE Analytics Dashboard installation:
+
+1. Stop HORTE (Ctrl+C), then run `npm run backup` in the project folder.
+2. Extract this ZIP and copy/merge its `app`, `components`, `lib`, `scripts`,
+   and `tests` folders into the existing HORTE_Estate_Manager folder.
+3. Copy WATCH_UPDATE.md for reference.
+4. Keep your existing `data`, receipts, `.env.local`, and local account files.
+5. Restart using `npm run dev` and refresh your browser (Ctrl+F5).
+6. Click the clock in the top bar to switch between Digital/Analog,
+   Forest/Coffee/Midnight/Pearl, and 12h/24h.
+
+No new database migration or dependencies. The estate database is untouched.
+
+Full instructions and verification notes: WATCH_UPDATE.md

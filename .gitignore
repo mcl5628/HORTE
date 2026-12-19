@@ -1,0 +1,17 @@
+node_modules/
+.next/
+next-env.d.ts
+out/
+data/
+backups/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.db
+*.db-*
+.env*
+!.env.example
+*.tsbuildinfo
+npm-debug.log*
+.DS_Store
+coverage/

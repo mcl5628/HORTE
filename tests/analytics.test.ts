@@ -1,0 +1,185 @@
+import { farmReport, reportPeriod } from '../lib/farm-report';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildAnalytics, analyticsRange, previousAnalyticsRange } from '../lib/analytics';
+import { emptyState } from '../lib/domain';
+import type { EstateState, Person, FoodEntry, CoffeeEntry } from '../lib/types';
+
+const MON='2026-12-07', TUE='2026-12-08', WED='2026-12-09';
+const NOW=new Date('2026-12-09T04:30:00Z'); // 07:30 Uganda time
+const afterCutoff=new Date('2026-12-09T06:10:00Z'); // 09:10 Uganda time
+const person=(id:string,team:Person['team'],recruitedOn=MON):Person=>({id,workerNo:id,name:id,kind:'casual',team,active:true,recruitmentWeek:MON,recruitedOn,recruitmentSequence:1});
+
+function stock(): EstateState {
+  const s=emptyState();s.weeklyCasualStart=MON;s.weeklyPluckerStart=MON;
+  s.people=[person('tea','tea_casuals'),person('cof','coffee'),person('hass','hass',TUE),person('plc','tea_pluckers')];
+  s.attendance=[{id:'a1',personId:'tea',date:MON,team:'tea_casuals',status:'present',source:'book'},
+    {id:'a2',personId:'cof',date:MON,team:'coffee',status:'present',source:'book'},
+    {id:'a3',personId:'tea',date:TUE,team:'tea_casuals',status:'present',source:'book'},
+    {id:'a4',personId:'hass',date:TUE,team:'hass',status:'present',source:'book'}];
+  s.rates=[{id:'r1',team:'tea_casuals',amount:5000,effectiveFrom:MON,reason:'approved',createdAt:MON,createdBy:'manager'},
+    {id:'r2',team:'coffee',amount:5000,effectiveFrom:MON,reason:'approved',createdAt:MON,createdBy:'manager'},
+    {id:'r3',team:'hass',amount:5000,effectiveFrom:MON,reason:'approved',createdAt:MON,createdBy:'manager'},
+    {id:'r4',team:'tea_pluckers',amount:300,effectiveFrom:MON,reason:'approved',createdAt:MON,createdBy:'manager'}];
+  s.weighings=[{id:'weight',workerId:'plc',date:MON,round:'AM',kg:10,block:'1',source:'plucking book'}];
+  s.dailyPluckingReports=[{id:'report',date:MON,weekStart:MON,deliveryId:'delivery',totalKg:10,rows:[{workerId:'plc',workerNo:'plc',name:'plc',kg:10}],source:'plucking book',createdAt:MON,createdBy:'clerk',createdByName:'Clerk'}];
+  s.deliveries=[{id:'delivery',code:'D1',date:MON,factory:'Muzizi',transporter:'Truck',vehicle:'001',allocations:[{weighingId:'weight',kg:10}]},
+    {id:'pending-delivery',code:'D2',date:TUE,factory:'Muzizi',transporter:'Truck',vehicle:'001',allocations:[{weighingId:'weight',kg:2}]}];
+  s.receipts=[{id:'receipt',number:'F1',date:TUE,receivedDate:TUE,factoryKg:9,billableKg:null,coverage:[{deliveryId:'delivery',fieldKg:10}]}];
+  s.cash=[{id:'cash',weekStart:MON,type:'receipt',date:TUE,amount:20000,managerId:'manager',reference:'DIRECTOR',recordedBy:'clerk'}];
+  s.payments=[{id:'p1',weekStart:MON,workerId:'tea',date:TUE,amount:5000,managerId:'manager',acknowledgement:'signed',recordedBy:'clerk'}];
+  s.expenses=[{id:'approved-exp',date:TUE,crop:'tea',category:'fuel',asset:'Tractor',supplier:'Supplier',description:'Diesel',amount:80000,paid:20000,reference:'E1',approvedAt:'2026-12-08T12:00:00Z'},
+    {id:'draft-exp',date:TUE,crop:'tea',category:'fuel',asset:'Tractor',supplier:'Supplier',description:'Unapproved',amount:999999,paid:0,reference:'E2'}];
+  s.foodEntries=[{id:'f1',item:'beans',kind:'opening',date:MON,quantityKg:20,source:'BOOK',status:'approved',version:'1',recordedAt:MON,recordedBy:'clerk',recordedByName:'Clerk'},
+    {id:'f2',item:'beans',kind:'usage',date:TUE,quantityKg:5,source:'BOOK',status:'approved',version:'2',recordedAt:TUE,recordedBy:'clerk',recordedByName:'Clerk'},
+    {id:'f3',item:'beans',kind:'restock',date:TUE,quantityKg:200,source:'BOOK',status:'pending',version:'3',recordedAt:TUE,recordedBy:'clerk',recordedByName:'Clerk'}] as FoodEntry[];
+  s.coffeeEntries=[{id:'c1',kind:'harvest',date:TUE,item:'cherries',block:'Coffee A',quantity:100,unit:'kg',reference:'BOOK',status:'approved',version:'1',recordedAt:TUE,recordedBy:'clerk',recordedByName:'Clerk'},
+    {id:'c2',kind:'drying',date:WED,item:'dried',block:'Coffee A',quantity:60,unit:'kg',reference:'BOOK',batchId:'c1',status:'approved',version:'1',recordedAt:WED,recordedBy:'clerk',recordedByName:'Clerk'},
+    {id:'c3',kind:'input',date:TUE,item:'chemical',block:'Coffee A',quantity:99,unit:'litres',reference:'BOOK',status:'pending',version:'1',recordedAt:TUE,recordedBy:'clerk',recordedByName:'Clerk'}] as CoffeeEntry[];
+  s.sales=[{id:'sale',date:TUE,crop:'coffee',buyer:'Buyer',product:'Coffee',quantity:20,unit:'kg',price:2000,total:40000,received:30000,reference:'sale-ref'}];
+  return s;
+}
+
+test('analytics validates inclusive dates, prevents extremely long or inverted periods',()=>{
+  assert.deepEqual(analyticsRange(MON,TUE),{from:MON,to:TUE,days:2});
+  assert.deepEqual(previousAnalyticsRange(MON,TUE),{from:'2026-12-05',to:'2026-12-06'});
+  assert.throws(()=>analyticsRange('2026-02-30',TUE),/calendar/);
+  assert.throws(()=>analyticsRange(TUE,MON),/start date/);
+  assert.throws(()=>analyticsRange('2025-01-01',TUE),/366 days/);
+});
+test('analytics excludes unapproved expenses, coffee inputs and food restocks from approved totals',()=>{
+  const result=buildAnalytics(stock(),MON,WED,NOW);
+  assert.equal(result.expenses.approvedAmount,80000);
+  assert.equal(result.expenses.awaitingCount,1);
+  assert.equal(result.foods.usedKg,5);
+  assert.equal(result.foods.rows.find(r=>r.item==='beans')?.balanceKg,15);
+  assert.equal(result.foods.pendingCount,1);
+  assert.equal(result.coffee.harvestedKg,100);
+  assert.equal(result.coffee.driedKg,60);
+  assert.equal(result.coffee.inputCount,0);
+  assert.equal(result.coffee.awaitingCount,1);
+  assert.equal(result.coffee.meanRecoveryPct,60);
+  assert.equal(result.sales.recordedTotal,40000);
+  assert.equal(result.sales.receivedTotal,30000);
+});
+test('analytics attributes receipt to field delivery date and computes matched-only variance',()=>{
+  const r=buildAnalytics(stock(),MON,WED,NOW);
+  assert.equal(r.tea.fieldKg,12);
+  assert.equal(r.tea.factoryKg,9);
+  assert.equal(r.tea.matchedFieldKg,10);
+  assert.equal(r.tea.pendingKg,2);
+  assert.equal(r.tea.varianceKg,-1);
+  assert.equal(r.tea.variancePercent,-10);
+  assert.equal(r.tea.deliveries,2);
+  assert.equal(r.tea.receipts,1);
+  assert.equal(r.daily[0].factoryKg,9);
+  assert.equal(r.daily[1].factoryKg,0);
+  assert.equal(r.workforce.completedLeafReports,1);
+  assert.equal(r.workforce.pluckersWorkedDays,1);
+});
+test('analytics records weekly eligible attendance and treats current morning unmarked as unconfirmed',()=>{
+  const r=buildAnalytics(stock(),MON,WED,NOW);
+  assert.equal(r.workforce.registered,3);
+  assert.equal(r.workforce.sector.find(s=>s.team==='hass')?.registered,1);
+  assert.equal(r.daily[0].casualEligible,2,'Hass worker was not recruited Monday');
+  assert.equal(r.daily[0].casualPresent,2);
+  assert.equal(r.daily[1].casualEligible,3);
+  assert.equal(r.daily[1].casualPresent,2);
+  assert.equal(r.daily[2].casualEligible,3);
+  assert.equal(r.daily[2].casualUnconfirmed,3);
+  const after=buildAnalytics(stock(),MON,WED,afterCutoff);
+  assert.equal(after.daily[2].casualAbsent,3);
+  assert.equal(after.daily[2].casualUnconfirmed,0);
+  assert.equal(after.daily[2].casualPresent,0);
+});
+test('analytics separates earnings from cash paid, counts cash held through as-of date',()=>{
+  const r=buildAnalytics(stock(),MON,WED,NOW);
+  assert.equal(r.payroll.wagesPaid,5000);
+  assert.equal(r.payroll.cashReceived,20000);
+  assert.equal(r.payroll.cashBalanceAllWeeks,15000);
+  assert.equal(r.payroll.wagesEarned,23000,'4 casual worker-days at 5000 plus 10 kg at 300');
+});
+test('analytics earlier drafts remain in their original periods; projection is pure',()=>{
+  const s=stock();const before=JSON.stringify(s);
+  const current=buildAnalytics(s,'2026-12-14','2026-12-20',new Date('2026-12-18T06:00:00Z'));
+  assert.equal(current.expenses.awaitingCount,0);
+  assert.equal(current.foods.pendingCount,0);
+  assert.equal(current.coffee.awaitingCount,0);
+  const earlier=buildAnalytics(s,MON,WED,NOW);
+  assert.equal(earlier.pending.expenses,1);
+  assert.equal(earlier.pending.foods,1);
+  assert.equal(earlier.pending.coffee,1);
+  assert.equal(before,JSON.stringify(s),'analytics must never mutate estate records');
+});
+
+const manager = { id:'m', email:'m@example.test', name:'Farm manager',roles:['manager' as const] };
+test('farm report resolves date ranges, including a leap February and Monday boundaries',()=>{
+  assert.deepEqual(reportPeriod('month',WED),{from:'2026-12-01',to:WED,days:9});
+  assert.deepEqual(reportPeriod('previous','2024-03-03'),{from:'2024-02-01',to:'2024-02-29',days:29});
+  assert.deepEqual(reportPeriod('week',WED),{from:MON,to:WED,days:3});
+  assert.deepEqual(reportPeriod('today',WED),{from:WED,to:WED,days:1});
+  assert.throws(()=>reportPeriod('custom',WED,TUE,'2026-12-10'),/today/);
+  assert.throws(()=>reportPeriod('custom',WED,WED,MON),/start date/);
+  assert.throws(()=>reportPeriod('custom',WED,'2026-01-32',WED),/calendar/);
+});
+test('farm summary isolates drafts, shows only matched factory variance and avoids combining duplicate harvest registers',()=>{
+  const s=stock();
+  const attrs={date:TUE,block:'North',item:'Hass',unit:'kg' as const,reference:'H1',kind:'harvest' as const,version:'1',recordedAt:TUE,recordedBy:'c',recordedByName:'Clerk'};
+  s.hassEntries=[{...attrs,id:'a',status:'approved',quantity:44,fruitCount:15,crates:3},{...attrs,id:'b',status:'returned',quantity:999}];
+  s.production=[{id:'p',date:TUE,crop:'hass',block:'North',quantity:44,unit:'kg',grade:'Mixed',notes:''}];
+  const before=structuredClone(s);
+  const r=farmReport(s,manager,MON,WED,NOW);
+  assert.equal(r.scope,'estate');
+  assert.deepEqual(r.hass,{kg:44,fruits:15,crates:3,batches:1});
+  assert.equal(r.production[0].quantity,44);
+  assert.equal(r.pending.hass,1);
+  assert.equal(r.tea.pendingKg,2);
+  assert.equal(r.tea.varianceKg,-1);
+  assert.equal(r.workforce.present,4);
+  assert.equal(r.workforce.unconfirmed,3,'Only day-paid workers count here. Pluckers have a separate leaf register.');
+  assert.equal(r.sales.outstandingTotal,10000);
+  assert.equal(r.expenses.approvedAmount,80000);
+  assert.equal(r.expenses.unpaidAmount,60000);
+  assert.equal(r.coffee.dried,60);
+  assert.equal(r.payroll.paid,5000);
+  assert.equal(r.payroll.held,15000);
+  assert.equal(r.payroll.final,0);
+  assert.equal(r.payroll.provisional,23000);
+  assert.equal(r.food[0].closing,15);
+  assert.deepEqual(before,s);
+});
+test('stock in a date range keeps prior balances, separates units and counts shared applications once',()=>{
+  const s=stock();
+  const common={status:'approved' as const,version:'1',recordedAt:MON,recordedBy:'clerk',recordedByName:'Clerk',block:'A',reference:'A',unit:'kg' as const};
+  const product={...common,category:'Fertilizer' as const,product:'NPK'};
+  s.teaInputEntries=[
+    {...product,id:'kg',date:MON,kind:'opening',quantity:20,reorderAt:10},
+    {...product,id:'boxes',date:MON,kind:'opening',quantity:4,unit:'bags'},
+    {...product,id:'use',date:TUE,kind:'application',quantity:3},
+    {...product,id:'more',date:TUE,kind:'restock',quantity:2},
+    {...product,id:'next',date:WED,kind:'restock',quantity:100}];
+  const applied={...common,date:TUE,kind:'input' as const,item:'NPK',inputCategory:'Fertilizer',stockLinked:true};
+  s.coffeeEntries=[{...applied,id:'coffee',quantity:6.125},{...applied,id:'legacy',stockLinked:undefined,quantity:20}];
+  s.hassEntries=[{...applied,id:'hass',quantity:4},{...applied,id:'draft',status:'pending',quantity:6}];
+  const r=farmReport(s,manager,TUE,TUE,NOW);
+  assert.equal(r.scope,'estate');
+  assert.equal(r.inputs.applications,3);
+  assert.equal(r.inputs.low,1);
+  assert.deepEqual(r.inputs.rows.find(i=>i.unit==='kg'),{product:'NPK',category:'Fertilizer',unit:'kg',broughtForward:20,received:2,tea:3,coffee:6.125,hass:4,closing:8.875,low:true});
+  assert.equal(r.inputs.rows.find(i=>i.unit==='bags')?.closing,4);
+  assert.equal(r.food[0].opening,20);
+  assert.equal(r.food[0].closing,15);
+  assert.equal(r.tea.variancePercent,null);
+});
+test('team report excludes individual workers and all financial, store and other team sections',()=>{
+  const s=stock();
+  const actor={...manager,team:'coffee' as const,roles:['supervisor' as const]};
+  const r=farmReport(s,actor,MON,WED,NOW);
+  assert.equal(r.scope,'team');assert.equal(r.team,'coffee');assert.equal(r.present,1);assert.equal(r.absent,1);
+  assert.equal(r.daily[2].pending,true);
+  for(const key of ['payroll','expenses','sales','inputs','food','people','workforce','tea','hass'])assert.ok(!(key in r));
+  const tea=farmReport(s,{...actor,team:'tea_pluckers'},MON,WED,NOW);
+  assert.equal(tea.scope,'team');assert.equal(tea.kg,10);
+  assert.equal(tea.daily[1].kg,null);
+  assert.throws(()=>farmReport(s,{...actor,team:undefined},MON,WED,NOW),/assigned team/);
+});

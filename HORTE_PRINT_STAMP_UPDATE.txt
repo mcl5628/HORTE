@@ -1,0 +1,46 @@
+HORTE ESTATE MANAGER - PRINT STAMP UPDATE
+=======================================
+
+This update is for the original local HORTE project with the earlier
+HORTE_Logo_Update.zip already applied. If it has not been applied,
+install the logo update first.
+
+1. Stop the running HORTE server (Ctrl+C in PowerShell).
+2. Extract HORTE_Print_Stamp_Update.zip to a temporary folder.
+3. Copy the app, components and public folders from the extracted ZIP
+   into C:\HORTE\HORTE_Estate_Manager (the folder containing package.json).
+   Merge folders and replace the four matching files when prompted.
+   Do NOT delete the existing app, components or public folders.
+4. Start HORTE with npm run dev.
+   If using the production server, run npm run build and then npm start.
+5. Open HORTE, navigate to Payroll & cash or Reports, and choose Print.
+   Ctrl+P from any signed-in estate screen uses the same print header.
+   Select a color printer or Save as PDF in the browser print dialog.
+
+FILES REPLACED
+ app/globals.css
+ components/horte/app.tsx
+ components/horte/finance.tsx
+ components/horte/management.tsx
+
+FILE ADDED
+ public/horte-approved-stamp.webp
+
+The supplied transparent green stamp is printed once at the top-right of
+ each document, approximately 33 mm wide. It is hidden during ordinary
+ screen use. The print header carries the estate name, screen title and
+ print date. Payroll displays the selected week, approval status and
+ weekly-register filter; estate reports display the selected month.
+ The printed stamp is a branding seal, not a new approval action: drafts and funding worksheets retain explicit warnings.
+ CSV exports are plain tabular data and cannot include an image.
+
+No changes to database, wage calculations, user accounts, payment records,
+ dependencies or uploaded receipts. No npm install needed. Back up the four
+ files before replacing if you have customised them since the original
+ release. Existing logo styling is retained from the earlier update.
+
+Validation: modified TSX files passed TypeScript transpilation/syntax checks.
+ A Chromium print-media fixture verified that the actual stamp image loads,
+ the print header and context appear only during printing, and payroll names
+ remain visible. Full Next.js dependency installation/build and end-to-end
+ testing were not rerun for this patch.

@@ -1,0 +1,66 @@
+HORTE ESTATE MANAGER - FRIDAY PAY REQUISITION UPDATE
+===================================================
+Apply after the People & Attendance update (and the earlier weekly recruitment,
+leaf reports and branding updates). This ZIP contains replacement source files
+and two small print artwork assets. It does not contain or replace your database.
+
+INSTALL ON WINDOWS
+1. Stop the running server with Ctrl+C.
+2. In the project folder (C:\HORTE\HORTE_Estate_Manager), run npm run backup.
+3. Extract this ZIP. Copy app, components, lib, public and tests into the
+   project folder. Merge folders and choose Replace files when prompted.
+   Do NOT delete the existing folders before copying.
+4. Run npm run dev. Open http://127.0.0.1:3000 and refresh with Ctrl+F5.
+   No npm install or new database migration is required.
+   If using the production server, run npm run build then npm start instead.
+
+USING THE NEW PAGE
+- Payroll & cash opens to Pay requisition. Select the correct working week.
+- The clerk may preview the report at any time. The server accepts actual
+  submission only Friday 08:00 to 09:59 East Africa Time (before 10:00 AM,
+  after the morning attendance check-in closes). Keep the host PC clock correct.
+- Mon-Fri casual attendance and earned wages come from the weekly register.
+  Saturday's casual estimate is each sector's total recruited workers x 5,000 UGX.
+- Mon-Thu leaf wages use locked daily plucking reports. Enter the expected field
+  kg separately for Friday and Saturday. The system uses the manager's dated
+  plucking rate. Both are estimates even if a Friday report is already available.
+  Estimates never create earned wages or leaf deliveries. Explicit zero is valid.
+- Record expenses in Expenses first. In the requisition select the unpaid balances
+  that need funding. Current-week unpaid items start selected; older eligible
+  unpaid items can be included. Expense details and paid balance are captured.
+  An expense included in a request cannot be requested again automatically.
+- The projected wage amount is reduced by wage cash already held for this exact
+  payroll week, if any. Prior-week cash is not used. Add selected expense balances.
+- Submit to manager freezes the report. Only a DIFFERENT account with Manager
+  permission can approve. Separate Clerk and Manager accounts are required.
+- Only an approved requisition is available from the manager-only PDF endpoint.
+  Log in as the manager, review and approve, then Download approved PDF. Send
+  the downloaded file to the director yourself. The app does not send it.
+- The PDF includes the approved estate logo and green stamp on each page.
+  The normal browser print action is not an official requisition download.
+- Once cash is actually received, record only the WAGE-funded cash in Payroll
+  cash. Record actual expense payments separately in Expenses. This update does
+  not add a separate expense-cash receipt or disbursement ledger.
+- Weekly payroll still uses six days of actual work and is approved separately.
+
+PROTECTIONS AND LIMITATIONS
+- Old forecast write actions are retired. Existing historical forecasts are kept
+  as read-only history. A week with an old approved forecast or final payroll
+  cannot get an additional new request. Earlier non-weekly actual work cannot
+  silently be omitted from a new weekly requisition; finish those historical
+  records using their existing history and use the new workflow in a clean week.
+- A submitted requisition cannot be edited or deleted. The manager approves its
+  frozen version; attendance and rates can later change according to existing
+  rules but never rewrite the request. There is no correction or rejection flow
+  yet. Expense details attached to a submitted request are locked; pending
+  approval blocks payments against those items. After approval record actual
+  expense payments normally. A funding request is not proof of receipt of cash.
+- The approved PDF is a standard A4 document generated locally without new npm
+  dependencies. Latin-script names render in standard PDF fonts. Characters
+  outside that encoding are represented by their Unicode code points.
+- PDF download is server-authorized. It cannot prevent screenshots or a person
+  manually copying data they can view. Protect the local database and host PC.
+- Verification: 86 automated domain and SQLite/authenticated API tests passed,
+  including manager-only download, window boundaries, expenses and snapshots.
+  TS/TSX syntax and strict domain/PDF type checks passed. Sample PDF pages were
+  rendered and inspected. Full Next.js build and live UI browser test were not run.

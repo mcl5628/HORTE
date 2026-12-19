@@ -1,0 +1,55 @@
+HORTE - WEEKLY TEA PLUCKERS REGISTER UPDATE
+==========================================
+Requires the previously supplied Weekly Casual Register Update and Register
+Spacing Fix (plus the previous logo and stamp updates if you use those).
+
+INSTALL ON YOUR PC
+1. Stop HORTE using Ctrl+C in its terminal. Run npm run backup first if you
+   have any real estate records. Keep a copy of your current project files.
+2. Extract this ZIP. Copy app, components, drizzle, lib and tests into the
+   existing C:\HORTE\HORTE_Estate_Manager folder. Choose Replace the files in
+   the destination. Do not delete existing folders, data or backups.
+3. Run npm run dev. No new npm dependencies are needed. Refresh the browser.
+   For a production build, use npm run build followed by npm start instead.
+4. Sign in as clerk and open Daily register > Tea pluckers.
+
+WEEKLY WORKFLOW
+- Recruit on any working day, Monday through Saturday. The clerk enters
+  names one per line and selects the actual recruitment date in this week.
+  The server assigns PLC-001, PLC-002, etc., in sequence for that week.
+- Sunday 6 PM (Uganda time) shows the upcoming empty register. Recruitment
+  opens Monday. Sunday remains off. No 8 AM or Tuesday 6 PM recruitment
+  restriction applies to tea pluckers. The three other casual teams retain
+  their previous time restrictions and UGX 5,000 default daily rates.
+- Select a day on the left. Enter the actual net field kilograms for each
+  plucker. Enter up to three decimal places. Click Save day's kilograms.
+  Enter 0 to confirm no plucking, or use Confirm all blank as 0 deliberately.
+  A blank is pending, and days before recruitment are not payable.
+  Save before leaving the register. Future days are not editable.
+- Corrections can be made to saved daily totals until final payroll approval.
+  A quantity cannot be reduced below kilograms allocated to a delivery.
+  Every saved total creates/updates the existing weighing and attendance
+  records. The delivery module continues to use those same field weights.
+- The manager's existing per-kilogram dated wage rates remain in effect.
+  Factory receipts never affect plucker wages. The weekly table and payroll
+  total automatically update from saved actuals. Staff attendance is separate.
+- Use Export weekly sheet or Print register. The existing shared print
+  stamp/branding remains in place. Print/export saved records, not drafts.
+
+DATABASE UPGRADE
+The new 0003 migration adds a weekly plucker start date. It does not change
+any existing people, attendance, weights, rates or payments. If an older
+plucker week is already in progress, it stays in Earlier plucker records;
+weekly PLC recruitment starts the following Monday (or after any later
+legacy data). If there is no current legacy plucking/approved payroll,
+weekly PLC recruitment is available in the current work week. Every weekly
+PLC record has its own permanent internal ID; the visible PLC number is
+reused without overwriting history. Existing payroll snapshots stay intact.
+
+VERIFICATION
+64 domain and database/API tests passed using TypeScript transpilation and
+Node's test runner, including PLC numbering, Tuesday/Saturday recruitment,
+pre-recruitment days, blank vs zero, validation, dated rates, delivery
+variance, final approval lock, legacy migration and persistence after restart.
+TypeScript/TSX syntax checks passed. Full Next.js build and live browser
+workflow testing were not performed in this environment.

@@ -1,0 +1,98 @@
+import { getDatabase } from './local-store';
+import { identity } from './auth';
+import { ApiError, response, checkOrigin } from './http';
+import { emptyState, getWeek, applyAction, requisitionsForWeek } from './domain';
+import type { Action, Actor, EstateState } from './types';
+
+export { identity } from './auth';
+export { ApiError, response, failure, checkOrigin } from './http';
+type StateRow = { id: string; owner_id: string; revision: number; last_write_id: string };
+const collections = ['people', 'attendance', 'weighings', 'rates', 'deliveries', 'dailyPluckingReports', 'morningPluckerMarks', 'morningPluckerReports', 'receipts', 'weeks', 'cash', 'payments', 'counts', 'expenses', 'foodEntries', 'foodDailyReports', 'coffeeEntries', 'hassEntries', 'teaInputEntries', 'sales', 'production', 'audit', 'members'] as const;
+const recordKey = (collection: string, record: Record<string, unknown>) => String(collection === 'weeks' ? record.weekStart : collection === 'members' ? String(record.email).toLowerCase() : record.id);
+const canonical = (value: unknown): string => JSON.stringify(value, (_, entry) => entry && typeof entry === 'object' && !Array.isArray(entry) ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]])) : entry);
+type RecordedOperation = { id: string; actor_id: string; action_type: string; payload_json: string };
+function sameOperation(prior: RecordedOperation, actor: Actor, action: Action) { if (prior.actor_id !== actor.id || prior.action_type !== action.type || prior.payload_json !== canonical(action.payload)) throw new ApiError('This save reference belongs to another operation. Refresh and try again.', 409); }
+export async function estate(request: Request) {
+  const user = identity(request);
+  const db = getDatabase();
+  const row = await db.prepare('SELECT * FROM estate_state WHERE id = ?').bind('horte').first<StateRow>();
+  if (!row) throw new ApiError('The estate could not be opened. Please retry.', 503);
+  const state = emptyState();
+  const policy = await db.prepare("SELECT weekly_casual_start, weekly_plucker_start FROM estate_policy WHERE id = ?").bind("horte").first<{ weekly_casual_start: string; weekly_plucker_start: string }>();
+  state.weeklyCasualStart = policy?.weekly_casual_start;
+  state.weeklyPluckerStart = policy?.weekly_plucker_start;
+  const records = await db.prepare('SELECT collection, data_json FROM estate_records').all<{ collection: typeof collections[number]; data_json: string }>();
+  for (const item of records.results) { if (collections.includes(item.collection)) (state[item.collection] as unknown[]).push(JSON.parse(item.data_json)); }
+  const member = state.members.find(m => m.email.toLowerCase() === user.email && m.active);
+  const isOwner = row.owner_id === user.id;
+  if (!isOwner && !member) throw new ApiError('Your account has not been assigned an estate role. Ask the director to add it.', 403);
+  // An account with director access cannot additionally act as clerk or manager.
+  // Previous combined-role owner accounts are retained, but their effective role
+  // is director-only; use distinct sign-ins for recording and approvals.
+  const assignedRoles = isOwner ? Array.from(new Set(['director' as const, ...(member?.roles || [])])) : member!.roles;
+  const effectiveRoles = assignedRoles.includes('director') ? ['director' as const] : assignedRoles;
+  const actor: Actor = { ...user, roles: effectiveRoles, team: member?.team, isOwner, today: new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()) };
+  return { state, actor, revision: row.revision };
+}
+export function visibleState(state: EstateState, actor: Actor): EstateState {
+  if (actor.roles.includes('director')) {
+    // Never serialize a clerk draft or a manager-only approval to the director.
+    // The network response, dashboards and browser state all use this projection.
+    return { ...state, weeks: state.weeks.map(week => {
+      const visible = requisitionsForWeek(week).filter(req => !!req.directorSubmittedAt && !req.cancelledAt && !req.returnedAt);
+      return { ...week, requisition: visible.at(-1), requisitions: visible.slice(0,-1) };
+    }), audit: state.audit.filter(event => !event.action.startsWith('requisition.') || event.action === 'requisition.sendDirector' || event.action === 'requisition.supplement') };
+  }
+  if (actor.roles.some(r => r !== 'supervisor')) return state;
+  const people = state.people.filter(p => p.team === actor.team);
+  const ids = new Set(people.map(p => p.id));
+  const blank = emptyState();
+  const weeks = state.weeks.filter(w => w.calendar).map(w => ({ ...getWeek(blank, w.weekStart), calendar: w.calendar }));
+  return { ...blank, weeks, weeklyCasualStart: state.weeklyCasualStart, weeklyPluckerStart: state.weeklyPluckerStart, people, attendance: state.attendance.filter(a => ids.has(a.personId) && a.team === actor.team), weighings: actor.team === 'tea_pluckers' ? state.weighings.filter(w => ids.has(w.workerId)) : [], dailyPluckingReports: actor.team === 'tea_pluckers' ? (state.dailyPluckingReports || []) : [], morningPluckerMarks: actor.team === 'tea_pluckers' ? (state.morningPluckerMarks || []) : [], morningPluckerReports: actor.team === 'tea_pluckers' ? (state.morningPluckerReports || []) : [], members: state.members.filter(m => m.email.toLowerCase() === actor.email) };
+}
+export async function mutate(request: Request) {
+  checkOrigin(request);
+  const body = await request.json() as { operationId: string; revision: number; action: Action };
+  if (!body.operationId || !/^[a-zA-Z0-9-]{12,80}$/.test(body.operationId)) throw new ApiError('A valid operation reference is required.');
+  if (!body.action || typeof body.action.type !== 'string' || !body.action.payload || !Number.isInteger(body.revision)) throw new ApiError('The record is incomplete. Refresh and try again.');
+  const current = await estate(request);
+  const db = getDatabase();
+  const prior = await db.prepare('SELECT id, actor_id, action_type, payload_json FROM audit_log WHERE id = ?').bind(body.operationId).first<RecordedOperation>();
+  if (prior) { sameOperation(prior, current.actor, body.action); const fresh = await estate(request); return response({ state: visibleState(fresh.state, fresh.actor), actor: fresh.actor, revision: fresh.revision, replayed: true }); }
+  if (body.revision !== current.revision) throw new ApiError('Another record was saved while you were editing. Your screen has been refreshed; review and save again.', 409);
+  if (body.action.type === 'transfer.send' && body.action.payload.attachmentId !== undefined) {
+    const evidence = body.action.payload.attachmentId;
+    if (typeof evidence !== 'string' || !await db.prepare('SELECT id FROM attachments WHERE id = ? AND uploaded_by = ?').bind(evidence, current.actor.id).first())
+      throw new ApiError('Upload evidence from this director account.');
+  }
+  const next = applyAction(current.state, body.action, current.actor);
+  const now = new Date().toISOString();
+  // A fresh attempt token prevents a concurrent retry with the same operationId
+  // from satisfying guards belonging to the already committed request.
+  const attempt = crypto.randomUUID();
+  const before: unknown[] = [], after: unknown[] = [];
+  const statements = [db.prepare('UPDATE estate_state SET revision = revision + 1, last_write_id = ?, updated_at = ? WHERE id = ? AND revision = ?').bind(attempt, now, 'horte', current.revision)];
+  for (const collection of collections) {
+    const oldMap = new Map((current.state[collection] as unknown as Record<string, unknown>[]).map(record => [recordKey(collection, record), JSON.stringify(record)]));
+    const newMap = new Map((next[collection] as unknown as Record<string, unknown>[]).map(record => [recordKey(collection, record), JSON.stringify(record)]));
+    for (const [id, data] of newMap) {
+      if (oldMap.get(id) === data) continue;
+      before.push({ collection, id, data: oldMap.get(id) ? JSON.parse(oldMap.get(id)!) : null }); after.push({ collection, id, data: JSON.parse(data) });
+      statements.push(db.prepare('INSERT INTO estate_records (collection, record_id, data_json) SELECT ?, ?, ? FROM estate_state WHERE id = ? AND last_write_id = ? AND revision = ? ON CONFLICT(collection, record_id) DO UPDATE SET data_json = excluded.data_json').bind(collection, id, data, 'horte', attempt, current.revision + 1));
+    }
+    for (const [id, data] of oldMap) if (!newMap.has(id)) {
+      before.push({ collection, id, data: JSON.parse(data) }); after.push({ collection, id, data: null });
+      statements.push(db.prepare('DELETE FROM estate_records WHERE collection = ? AND record_id = ? AND EXISTS (SELECT 1 FROM estate_state WHERE id = ? AND last_write_id = ? AND revision = ?)').bind(collection, id, 'horte', attempt, current.revision + 1));
+    }
+  }
+  statements.push(db.prepare('INSERT INTO audit_log (id, actor_id, actor_name, action_type, payload_json, before_json, after_json, created_at) SELECT ?, ?, ?, ?, ?, ?, ?, ? FROM estate_state WHERE id = ? AND last_write_id = ? AND revision = ?').bind(body.operationId, current.actor.id, current.actor.name, body.action.type, canonical(body.action.payload), JSON.stringify(before), JSON.stringify(after), now, 'horte', attempt, current.revision + 1));
+  const updated = await db.batch(statements);
+  if (updated[0].meta.changes !== 1) {
+    const replay = await db.prepare('SELECT id, actor_id, action_type, payload_json FROM audit_log WHERE id = ?').bind(body.operationId).first<RecordedOperation>();
+    if (!replay) throw new ApiError('Another user saved a change. Reopen the current record and review before saving again.', 409);
+    sameOperation(replay, current.actor, body.action);
+  }
+  const refreshed = await estate(request);
+  return response({ state: visibleState(refreshed.state, refreshed.actor), actor: refreshed.actor, revision: refreshed.revision });
+}
+

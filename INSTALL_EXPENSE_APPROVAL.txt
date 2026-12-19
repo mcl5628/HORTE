@@ -1,0 +1,16 @@
+HORTE - EXPENSE APPROVAL UPDATE
+For the existing HORTE Estate Manager with the Pay Requisition update installed.
+
+1. Stop the running server with Ctrl+C.
+2. From the HORTE project folder run npm run backup.
+3. Extract this ZIP and copy/merge the components, lib and tests folders into the existing project. Accept replacements. Do not replace data or backups.
+4. Restart with npm run dev. Refresh the browser with Ctrl+F5.
+5. Use separate clerk and manager accounts. The clerk records and edits pending expenses. The manager selects Expenses > Review > Approve expense. Approved details are permanently read-only. A clerk can record a separate supplier payment after approval, provided the expense is not in a requisition awaiting approval.
+
+Live accounts assigned both manager and clerk roles cannot create, edit or record expense payments; use a separate clerk account. The initial setup/owner account may have both roles. Use separate authenticated accounts for recording and independent approval.
+
+New pay requisitions accept only individually approved unpaid expenses. The manager must approve expenses before the clerk's Friday submission. Earlier records without approval metadata are not automatically approved. Existing paid or requisition-linked expense details remain locked. A manager can review and explicitly approve them. An old pending requisition containing earlier expense records requires their individual approval first, and the saved financial details must still match. Earlier approved requisitions and payment history are preserved.
+
+No new dependencies or database migrations. No expense deletion, reopening or reversal workflow is introduced. Approval and changes are recorded in the existing audit trail. Supplier payment recording is separate from approval. Existing crop-contribution exports still report recorded expenses.
+
+Verification: all 89 automated domain and authenticated SQLite/API tests passed. TS/TSX syntax transpilation and strict domain TypeScript checks passed. A full Next.js build and live browser visual test were not performed.

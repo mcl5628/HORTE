@@ -1,0 +1,38 @@
+HORTE - People & Attendance daily dashboard update
+
+Prerequisite: apply the previous HORTE Daily Leaf Report and Deliveries update first.
+1. Stop HORTE (Ctrl+C in the server terminal).
+2. In the existing project directory, run npm run backup.
+3. Extract this ZIP. Copy app, components, lib and tests into the existing
+   HORTE_Estate_Manager folder. Choose Replace files in the destination.
+   Do not replace or remove the data directory.
+4. Start npm run dev. If using a production build, run npm run build then npm start.
+5. Refresh the browser (Ctrl+F5). Open People & attendance.
+
+Behavior:
+- Current Uganda calendar date only. No edit, recruitment or attendance entry controls.
+- Tea shamba, coffee and Hass: current work-week recruitment totals, saved check-ins,
+  and named present and absent lists. Before 08:00 unchecked workers are labelled
+  Not checked in; after the cutoff they are absent in the register. Workers not yet
+  eligible are separated. Sunday is off duty; future recruits are excluded.
+- Tea pluckers: the daily report must be finalised using Create report. Until then
+  the dashboard shows a pending message, not draft names or kilograms. The final
+  snapshot supplies names, PLC IDs, positive kg and zero kg lists and final field kg.
+  Zero kilograms means no recorded plucking, not proof of physical absence.
+- Staff attendance stays separate; missing staff entries are Unmarked.
+- Staff identity management has moved to Estate settings > Staff records, with
+  existing director/clerk permissions. Recruitment remains on Recruitment.
+- Use the top-bar Refresh records button to retrieve submissions from another device.
+- Print attendance uses the shared print header and stamp.
+- Supervisor-only users see their own team; tea plucking supervisors can read their
+  team's final report, but other sectors receive no plucker reports. No wage or cash
+  information is added to supervisor access.
+
+No database migration or new dependencies. Existing attendance, wage, delivery,
+account, logo and stamp data are untouched. The new dashboard is a read-only
+projection; it does not create work entries, change rates or amend payroll.
+
+Tests: 82 automated domain and authenticated SQLite/API tests passed with the
+existing test source transpiled using TypeScript. Strict domain type checks and
+TS/TSX syntax transpilation passed. Full Next.js build and live app/browser visual
+validation were not performed in this environment.

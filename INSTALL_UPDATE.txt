@@ -1,0 +1,14 @@
+HORTE | Existing Inputs installation
+
+This update applies to the Tea Operations release and the release with the shared Inputs page. It also works if the optional assistant files were never installed. For an earlier release, use the complete project in a fresh directory and follow INPUTS_UPDATE.md to retain your existing data.
+
+1. Finish saving work and stop HORTE with Ctrl+C. In the existing project folder run npm run backup and confirm it succeeds.
+2. Extract this ZIP separately. Merge its contents into your existing HORTE_Estate_Manager folder, beside package.json. Replace matching source files. Leave data, backups and .env.local in place.
+3. Run the following from that project folder.
+
+   node scripts/finish-update.mjs
+
+   This moves leftover files for the retired feature into a dated folder under backups if present. It skips missing files. It leaves the database, uploads and account settings alone.
+4. Start with npm run dev and press Ctrl+F5 in the browser. If using the production server, run npm run build before npm start. Keep the LAN variant if you use it.
+
+No new packages or database migration are needed.

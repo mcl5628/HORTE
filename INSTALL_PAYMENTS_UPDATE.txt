@@ -1,0 +1,22 @@
+HORTE - WEEKLY PAYMENTS DESK UPDATE
+For the existing HORTE Estate Manager with the Expense Approval update installed.
+
+INSTALLATION
+1. Stop the server with Ctrl+C.
+2. In the HORTE project folder, run npm run backup.
+3. Extract this ZIP and merge the app, components, lib and tests folders into your existing project. Accept file replacements. Do not replace your data or backups.
+4. Restart with npm run dev and refresh the browser with Ctrl+F5.
+5. Open Payroll & cash > Payments and select the relevant week.
+
+WORKFLOW
+- All four casual sectors appear in separate tables. Mon-Sat shows P for present, A for absent/no work, or a dash for pending/not eligible. Pluckers show daily recorded kilograms and the applicable UGX/kg rate. A zero means no recorded leaf. All amounts are calculated from recorded attendance or weighing and the applicable wage rate. When rates vary, the table displays the daily rates.
+- Search by worker ID or name. Filter by sector and payment status, or clear all filters.
+- The summary shows total wages, paid wages, outstanding wages and expected recorded cash. Each sector has its own subtotal. Print pay sheet includes signature spaces and the active filter information.
+- Complete and approve the final Monday-Saturday payroll using the manager account. Record actual funding received under Cash & checks.
+- With a separate clerk account, choose Pay only after the manager has physically handed the full outstanding wages to the worker. Confirm the date, paying manager and the signed pay-sheet/worker acknowledgement reference. Select the confirmation checkbox and click Confirm paid. The amount is fixed by the approved payroll. On a successful save, the worker is marked Paid and the cash and outstanding balances update.
+- Manager accounts can review payment records but cannot confirm worker payouts. A live account combining clerk and manager roles cannot record worker payouts. Use separate, authenticated Clerk and Manager accounts for independent controls.
+- New partial payouts are not permitted. Earlier partial payments are preserved and their remaining balance can be settled in full. Workers with zero wages are not marked Paid. Prior weekly records and approval/expense workflows are retained.
+- Payment recording is not an electronic funds transfer. It is an acknowledgement of actual cash paid. No payment deletion or reversal workflow is introduced.
+
+No new dependencies or database migrations are required.
+Verification: all 95 automated domain and authenticated SQLite/API tests passed. Strict domain TypeScript and TS/TSX syntax checks passed. Representative HTML layout checked in Chromium at 1440, 1100, 768 and 390 pixel viewport widths; the tables scroll horizontally on narrow screens without page overflow. A full Next.js production build and live React browser integration test were not performed.
