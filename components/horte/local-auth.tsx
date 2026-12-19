@@ -6,7 +6,7 @@ import { AlertCircle, KeyRound, Leaf, LoaderCircle, LogIn, RefreshCw, ShieldChec
 import type { Member, PageProps } from '@/lib/types';
 import { Badge, Button, Empty, Field, Help, Input, Modal, Panel } from './ui';
 
-type AuthStatus = { setupRequired: boolean; user: { id: string; email: string; name: string } | null };
+type AuthStatus = { setupRequired: boolean; activationPending?: boolean; user: { id: string; email: string; name: string } | null };
 type LocalAccount = { email: string; name: string; hasLogin: boolean };
 type ApiResult = { ok?: boolean; error?: string };
 const passwordHint = 'Use a long, unique password of 10–256 characters.';
@@ -69,7 +69,13 @@ export function LocalAuth({ onAuthenticated }: { onAuthenticated: () => Promise<
     finally { setBusy(false); }
   }
 
-  if (loading) return <div className="loading-screen"><LoaderCircle className="spin" size={28} /><strong>Preparing local sign-in</strong><span>Checking this HORTE installation…</span></div>;
+  if (loading) return <div className="loading-screen"><LoaderCircle className="spin" size={28} /><strong>Preparing sign-in</strong><span>Checking the estate connection…</span></div>;
+  if (status?.activationPending && !error) return <div className="loading-screen">
+    <Image src="/horte-logo.webp" alt="HORTE" width={180} height={100} unoptimized priority />
+    <strong>Estate database connected</strong>
+    <span>Online sign-in will open once the director account is ready.</span>
+    <Button variant="secondary" onClick={() => void checkStatus()}><RefreshCw/>Check again</Button>
+  </div>;
   if (!status) return <Panel className="settings-card"><div className="stack"><h1>Connect to your estate</h1><p role="alert">{error}</p><div className="heading-actions"><Button onClick={() => void checkStatus()}><RefreshCw />Try again</Button></div></div></Panel>;
 
   return <div className="horte-auth">

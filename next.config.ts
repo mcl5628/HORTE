@@ -4,7 +4,7 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   outputFileTracingIncludes: {
-    '/api/**/*': ['./drizzle/**/*.sql'],
+    '/api/**/*': ['./drizzle/**/*.sql', './vendor/supabase-prod-ca-2021.crt'],
   },
 };
 

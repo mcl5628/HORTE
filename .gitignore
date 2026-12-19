@@ -1,5 +1,8 @@
 node_modules/
 .next/
+.netlify/
+supabase/.temp/
+supabase/.branches/
 next-env.d.ts
 out/
 data/

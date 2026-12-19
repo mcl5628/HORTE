@@ -4,6 +4,10 @@ import { ApiError, response } from './http';
 import type { Actor, Member } from './types';
 
 export interface AuthUser { id: string; email: string; name: string; }
+// A hosted deployment must never allow a visitor to claim a fresh local SQLite estate.
+export function hostedEstate() {
+  return Boolean(process.env.HORTE_DATABASE_URL || process.env.NETLIFY === 'true');
+}
 type StoredUser = AuthUser & { password_hash: string };
 type Attempt = { failures: number; last_failure_at: number; blocked_until: number };
 const COOKIE = 'horte_session';
@@ -84,6 +88,7 @@ function failedAttempt(email: string) {
 }
 export function setupRequired() { return !getDatabase().sqlite.prepare('SELECT id FROM estate_state WHERE id = ?').get('horte'); }
 export function sessionUser(request: Request): AuthUser | null {
+  if (hostedEstate()) return null;
   const token = cookieToken(request);
   if (!token) return null;
   const row = getDatabase().sqlite.prepare('SELECT u.id, u.email, u.name FROM auth_sessions s JOIN auth_users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?').get(hash(token), Date.now()) as AuthUser | undefined;
