@@ -1,0 +1,110 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { buildSync } from 'esbuild';
+import { PGlite } from '@electric-sql/pglite';
+
+// All database and Auth calls stay inside this process. No deployment credentials needed.
+test('hosted login, director access, member roles, revision checks and logout', async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec('create role anon; create role authenticated;');
+  for (const name of ['20261219000100_horte_estate', '20261219000200_horte_server_role']) {
+    await db.exec(readFileSync('supabase/migrations/' + name + '.sql', 'utf8'));
+  }
+  await db.exec(`set role horte_app;
+    insert into horte.estate_state(id,owner_id,last_write_id) values ('horte','owner-uid','initial');
+    insert into horte.estate_policy values ('horte','2026-12-14','2026-12-14');`);
+  const built = buildSync({
+    stdin: { contents: "export * as auth from './app/api/auth/route'; export * as state from './app/api/state/route';", resolveDir: process.cwd() },
+    bundle: true, platform: 'node', packages: 'external', format: 'cjs', write: false,
+    define: {
+      'process.env.HORTE_DATABASE_URL': JSON.stringify('postgresql://horte_app.project:test@aws-0-eu-test-1.pooler.supabase.com:6543/postgres'),
+      'process.env.HORTE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify('sb_publishable_test'),
+    },
+  });
+  const mod = {exports:{}};
+  const require = createRequire(import.meta.url);
+  class TestPool {
+    on() {}
+    query(text, values) { return db.query(text, values); }
+  }
+  new Function('module', 'exports', 'require', built.outputFiles[0].text)(
+    mod, mod.exports, name => name === 'pg' ? {Pool: TestPool} : require(name));
+  const {auth, state} = mod.exports;
+  const users = {
+    director: {id: 'owner-uid', email: 'director@example.test'},
+    stranger: {id: 'stranger-uid', email: 'stranger@example.test'},
+    clerk: {id: 'clerk-uid', email: 'clerk@example.test'},
+  };
+  const sessions = new Map();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async (url, opts) => {
+    assert.equal(new URL(url).origin, 'https://project.supabase.co');
+    assert.equal(opts.headers.apikey, 'sb_publishable_test');
+    if (url.endsWith('/token?grant_type=password')) {
+      const {email, password} = JSON.parse(opts.body);
+      if (password !== 'correct') return Response.json({}, {status: 400});
+      const user = Object.values(users).find(u => u.email === email);
+      const access_token = 'test.' + user.id + '.token';
+      sessions.set(access_token, user);
+      return Response.json({access_token, user, expires_in: 3600});
+    }
+    const token = opts.headers.Authorization.slice(7);
+    if (url.endsWith('/logout?scope=local')) {
+      sessions.delete(token);
+      return new Response(null, {status:204});
+    }
+    assert.ok(url.endsWith('/user'));
+    return sessions.has(token) ? Response.json(sessions.get(token)) : Response.json({}, {status:401});
+  };
+  const origin = 'https://example.test';
+  const request = (cookie = '', data) => new Request(origin + '/api/auth', {
+    method: data ? 'POST' : 'GET', headers: {cookie, origin}, body: data ? JSON.stringify(data) : undefined,
+  });
+  const login = (user, password='correct') => auth.POST(request('',{action:'login',email:user.email,password}));
+  const get = cookie => state.GET(request(cookie));
+  const post = (cookie, op) => state.POST(request(cookie, op));
+  assert.equal((await get()).status, 401);
+  assert.equal((await auth.POST(request('', {action:'setup'}))).status, 403);
+  assert.equal((await auth.GET(request())).status, 200);
+  assert.equal((await login(users.director,'wrong')).status, 401);
+  assert.equal((await login(users.director)).status, 403);
+  for (const u of Object.values(users)) {
+    u.email_confirmed_at = new Date().toISOString();
+    u.user_metadata = {roles:['director']};
+  }
+  assert.equal((await login(users.stranger)).status, 403);
+  const res = await login(users.director);
+  assert.equal(res.status, 200);
+  const header = res.headers.get('set-cookie');
+  assert.match(header, /HttpOnly; Secure; SameSite=Strict/);
+  assert.deepEqual(await res.json(), {ok:true});
+  const director = header.split(';')[0];
+  const initial = await (await get(director)).json();
+  assert.deepEqual(initial.actor.roles,['director']);
+  assert.equal(initial.actor.isOwner, true);
+  assert.equal(initial.state.weeklyCasualStart, '2026-12-14');
+  const op = {operationId:'add-clerk-00001', revision:0, action:{type:'member.save',
+    payload:{email:users.clerk.email,name:'Clerk',roles:['clerk'],active:true}}};
+  const created = await post(director, op);
+  assert.equal(created.status, 200, await created.clone().text());
+  assert.equal((await created.json()).revision, 1);
+  assert.equal((await (await post(director, op)).json()).replayed,true);
+  assert.equal((await post(director,{...op,operationId:'stale-save-0001'})).status,409);
+  const clerk = (await login(users.clerk)).headers.get('set-cookie').split(';')[0];
+  assert.deepEqual((await (await get(clerk)).json()).actor.roles,['clerk']);
+  assert.equal((await post(clerk,{...op,revision:1,operationId:'blocked-00001'})).status,400);
+  const disable = structuredClone(op);
+  disable.operationId = 'deactivate-0001';
+  disable.revision = 1;
+  disable.action.payload.active = false;
+  assert.equal((await post(director,disable)).status,200);
+  assert.equal((await get(clerk)).status,403);
+  assert.equal((await db.query('select id from horte.audit_log')).rows.length,2);
+  const logout = await auth.POST(request(director, {action:'logout'}));
+  assert.match(logout.headers.get('set-cookie'), /Max-Age=0/);
+  assert.equal((await get(director)).status,401);
+});

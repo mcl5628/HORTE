@@ -6,7 +6,7 @@ import { AlertCircle, KeyRound, Leaf, LoaderCircle, LogIn, RefreshCw, ShieldChec
 import type { Member, PageProps } from '@/lib/types';
 import { Badge, Button, Empty, Field, Help, Input, Modal, Panel } from './ui';
 
-type AuthStatus = { setupRequired: boolean; activationPending?: boolean; user: { id: string; email: string; name: string } | null };
+type AuthStatus = { online?: boolean; setupRequired: boolean; activationPending?: boolean; user: { id: string; email: string; name: string } | null };
 type LocalAccount = { email: string; name: string; hasLogin: boolean };
 type ApiResult = { ok?: boolean; error?: string };
 const passwordHint = 'Use a long, unique password of 10–256 characters.';
@@ -76,7 +76,7 @@ export function LocalAuth({ onAuthenticated }: { onAuthenticated: () => Promise<
     <span>Online sign-in will open once the director account is ready.</span>
     <Button variant="secondary" onClick={() => void checkStatus()}><RefreshCw/>Check again</Button>
   </div>;
-  if (!status) return <Panel className="settings-card"><div className="stack"><h1>Connect to your estate</h1><p role="alert">{error}</p><div className="heading-actions"><Button onClick={() => void checkStatus()}><RefreshCw />Try again</Button></div></div></Panel>;
+  if (!status || status.activationPending) return <Panel className="settings-card"><div className="stack"><h1>Connect to your estate</h1><p role="alert">{error}</p><div className="heading-actions"><Button onClick={() => void checkStatus()}><RefreshCw />Try again</Button></div></div></Panel>;
 
   return <div className="horte-auth">
     <div className="horte-auth-intro">
@@ -90,16 +90,16 @@ export function LocalAuth({ onAuthenticated }: { onAuthenticated: () => Promise<
     <div className="horte-auth-grid">
       <Panel className="horte-auth-form">
         <div className="horte-auth-form-heading"><span className="horte-auth-form-icon">{status.setupRequired ? <UserPlus size={22} /> : <KeyRound size={22} />}</span><div><span className="horte-auth-section-label">ACCOUNT ACCESS</span><h2>{status.setupRequired ? 'Create your owner account' : 'Sign in to your estate'}</h2></div></div>
-        {status.user ? <div className="stack"><p>Signed in as <strong>{status.user.name}</strong><br /><span className="muted">{status.user.email}</span></p>{error && <Help><span role="alert">{error}</span></Help>}<Button disabled={busy} onClick={() => void onAuthenticated()}><LogIn />Open local estate</Button><Button variant="secondary" disabled={busy} onClick={() => void switchAccount()}>Use another account</Button></div> : <form onSubmit={submit} className="stack horte-auth-fields">
+        {status.user ? <div className="stack"><p>Signed in as <strong>{status.user.name}</strong><br /><span className="muted">{status.user.email}</span></p>{error && <Help><span role="alert">{error}</span></Help>}<Button disabled={busy} onClick={() => void onAuthenticated()}><LogIn />Open estate</Button><Button variant="secondary" disabled={busy} onClick={() => void switchAccount()}>Use another account</Button></div> : <form onSubmit={submit} className="stack horte-auth-fields">
           {status.setupRequired && <Field label="Your full name *"><Input name="name" autoComplete="name" value={name} onChange={event => setName(event.target.value)} required minLength={2} maxLength={100} disabled={busy} /></Field>}
-          <Field label="Sign-in email *" hint="Used to identify this local account."><Input name="email" type="email" autoComplete="username" value={email} onChange={event => setEmail(event.target.value)} required maxLength={254} disabled={busy} autoCapitalize="none" spellCheck={false} /></Field>
+          <Field label="Sign-in email *" hint={status.online ? "Use the email registered for your estate account." : "Used to identify this local account."}><Input name="email" type="email" autoComplete="username" value={email} onChange={event => setEmail(event.target.value)} required maxLength={254} disabled={busy} autoCapitalize="none" spellCheck={false} /></Field>
           <Field label="Password *" hint={status.setupRequired ? passwordHint : undefined}><Input name="password" type="password" autoComplete={status.setupRequired ? 'new-password' : 'current-password'} value={password} onChange={event => setPassword(event.target.value)} required minLength={status.setupRequired ? 10 : undefined} maxLength={256} disabled={busy} /></Field>
           {status.setupRequired && <Field label="Confirm password *"><Input name="confirmPassword" type="password" autoComplete="new-password" value={confirmation} onChange={event => setConfirmation(event.target.value)} required minLength={10} maxLength={256} disabled={busy} /></Field>}
           {error && <div className="help-note" role="alert" style={{ color: '#963b2e', background: '#fff5f0' }}><AlertCircle size={17} style={{ display: 'inline', verticalAlign: 'middle', marginRight: 6 }} />{error}</div>}
           <Button type="submit" disabled={busy} className="horte-auth-submit">{busy ? <LoaderCircle className="spin" /> : <LogIn />}{busy ? 'Opening your estate…' : status.setupRequired ? 'Create owner & open estate' : 'Sign in securely'}</Button>
-          <p className="horte-auth-hint">{status.setupRequired ? 'Keep this password somewhere safe. It is used only for this HORTE installation.' : 'Need a password? Ask your estate director to create or reset your local sign-in in Estate settings.'}</p>
+          <p className="horte-auth-hint">{status.setupRequired ? 'Keep this password somewhere safe. It is used only for this HORTE installation.' : status.online ? 'Use your Supabase account password. Contact the director if you need access.' : 'Need a password? Ask your estate director to create or reset your local sign-in in Estate settings.'}</p>
         </form>}
-        <div className="horte-auth-form-bottom"><ShieldCheck size={16} /><span>Private local access · Uganda estate time</span></div>
+        <div className="horte-auth-form-bottom"><ShieldCheck size={16} /><span>{status.online ? 'Private online access' : 'Private local access'} · Uganda estate time</span></div>
       </Panel>
       <Panel className="horte-auth-story">
         <div className="horte-auth-story-content">

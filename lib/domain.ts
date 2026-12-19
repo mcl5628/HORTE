@@ -1442,7 +1442,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const old = next.members.find(member => member.email.toLocaleLowerCase() === email);
       const assignedTeam = payload.team === undefined || payload.team === null || payload.team === '' ? undefined : team(payload.team);
       if (active && roles.includes('supervisor') && !assignedTeam) fail('Assign a team to a supervisor account.');
-      const entry: Member = { email, name: text(payload.name, 'Member name', true, 150), roles: roles as Role[], team: assignedTeam, active };
+      const entry: Member = { ...(old?.authUserId && { authUserId: old.authUserId }), email, name: text(payload.name, 'Member name', true, 150), roles: roles as Role[], team: assignedTeam, active };
       const retainsDirector = active && entry.roles.includes('director');
       if (actor.isOwner && email === actor.email.toLocaleLowerCase() && !retainsDirector) fail('The estate owner must retain active director access.');
       const wasDirector = (old?.active && old.roles.includes('director')) || (email === actor.email.toLocaleLowerCase() && actor.roles.includes('director'));

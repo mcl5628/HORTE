@@ -7,6 +7,7 @@ export const runtime = 'nodejs';
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
     const { actor } = await estate(request);
+    if (actor.online) throw new ApiError('Private online receipt storage is not yet connected.', 503);
     if (!actor.roles.some(r => ['director', 'manager', 'clerk'].includes(r))) throw new ApiError('This evidence is limited to estate management.', 403);
     const { id } = await context.params;
     const db = getDatabase();

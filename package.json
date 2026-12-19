@@ -13,7 +13,8 @@
     "start": "next start --hostname 127.0.0.1",
     "start:lan": "next start --hostname 0.0.0.0",
     "typecheck": "next typegen && tsc --noEmit --pretty false",
-    "test": "node scripts/test-domain.mjs && node scripts/test-server.mjs",
+    "test": "node scripts/test-domain.mjs && node scripts/test-server.mjs && node --test tests/online.test.mjs",
+    "test:online": "node --test tests/online.test.mjs",
     "test:domain": "node scripts/test-domain.mjs",
     "test:server": "node scripts/test-server.mjs",
     "backup": "node scripts/backup.mjs",
@@ -46,6 +47,7 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@tailwindcss/postcss": "4.2.1",
     "@types/node": "22.19.19",
     "@types/pg": "^8.23.1",
