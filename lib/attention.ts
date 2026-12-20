@@ -266,6 +266,30 @@ export function attentionAccountScope(actor: Actor): string {
   return `live:${actor.id}:${[...actor.roles].sort().join(',')}`;
 }
 
+export type AttentionSection = 'current' | 'drafts' | 'balances';
+
+// Remember only identities and counts. A countdown tick or a smaller backlog is
+// not a new notification. Drop resolved entries so a recurrence is visible.
+export function notificationState(
+  groups: { current: AttentionItem[]; balances: AttentionItem[]; drafts: { id: string; status: string }[] },
+  previous: Record<string, number>,
+  viewed?: AttentionSection,
+) {
+  const seen: Record<string, number> = {};
+  const unread = new Set<AttentionSection>();
+  for (const section of ['current', 'drafts', 'balances'] as const) {
+    for (const item of groups[section]) {
+      const key = JSON.stringify('status' in item ? [section, item.id, item.status]
+        : [section, item.id, item.target?.recordId, item.severity, item.dueAt, item.expiresAt]);
+      const count = 'count' in item ? item.count : 1;
+      const read = section === viewed ? count : Math.min(count, previous[key] ?? 0);
+      if (read > 0) seen[key] = read;
+      if (read < count) unread.add(section);
+    }
+  }
+  return { seen, unread };
+}
+
 export function floatingAttention(items: AttentionItem[], nowMs: number, snoozed: Record<string, number>): AttentionItem | undefined {
   return items.filter(item => item.floating && item.dueAt && attentionVisible(item, nowMs) && (snoozed[item.id] || 0) <= nowMs && new Date(item.dueAt).getTime() - nowMs <= 60 * 60 * 1000)
     .sort((a, b) => new Date(a.dueAt!).getTime() - new Date(b.dueAt!).getTime())[0];

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { attentionCountdown, attentionVisible, buildAttention, buildApprovedBalances, floatingAttention } from '../lib/attention';
+import { attentionCountdown, attentionVisible, buildAttention, buildApprovedBalances, floatingAttention, notificationState, type AttentionItem } from '../lib/attention';
 import { previousWeekDrafts } from '../lib/drafts';
 import { emptyState, getWeek } from '../lib/domain';
 import type { Actor, EstateState, FoodEntry, PayRequisition, PayrollRow } from '../lib/types';
@@ -10,6 +10,31 @@ const clerk: Actor = { id: 'clerk', name: 'Clerk', email: 'clerk@horte.test', ro
 const manager: Actor = { id: 'manager', name: 'Manager', email: 'manager@horte.test', roles: ['manager'] };
 const instant = (date: string, time: string) => new Date(`${date}T${time}+03:00`);
 const alerts = (state: EstateState, actor = clerk, date = '2026-12-09', time = '12:00:00') => buildAttention(state, actor, instant(date, time));
+
+test('profile notifications are read by section without clearing work or repeating unchanged alerts', () => {
+  const item: AttentionItem = { id:'review', title:'Review', detail:'Pending', view:'expenses', actionLabel:'Open', count:2, severity:'info' };
+  const groups = { current:[item], drafts:[{id:'draft1',status:'Pending'}], balances:[{...item,id:'balance'}] };
+  const initial = notificationState(groups, {});
+  assert.deepEqual([...initial.unread], ['current','drafts','balances']);
+  const first = notificationState(groups, initial.seen, 'current');
+  assert.deepEqual([...first.unread], ['drafts','balances']);
+  const second = notificationState(groups, first.seen, 'drafts');
+  const all = notificationState(groups, second.seen, 'balances');
+  assert.equal(notificationState(groups, all.seen).unread.size, 0);
+  assert.equal(item.count, 2);
+  item.count = 1;
+  const fewer = notificationState(groups, all.seen);
+  assert.equal(fewer.unread.size, 0);
+  item.count = 2;
+  assert.deepEqual([...notificationState(groups, fewer.seen).unread], ['current']);
+  const empty = notificationState({...groups,current:[]}, all.seen);
+  assert.deepEqual([...notificationState(groups, empty.seen).unread], ['current']);
+  item.expiresAt = '2026-12-21T00:00:00+03:00';
+  assert.deepEqual([...notificationState(groups, all.seen).unread], ['current']);
+  delete item.expiresAt;
+  groups.drafts[0].status = 'Returned';
+  assert.deepEqual([...notificationState(groups, all.seen).unread], ['drafts']);
+});
 
 function roster(): EstateState {
   const state = emptyState(); state.weeklyCasualStart = WEEK; state.weeklyPluckerStart = WEEK;

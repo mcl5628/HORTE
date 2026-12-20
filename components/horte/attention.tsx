@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowUpRight, Bell, CheckCircle2, Clock3, History, RefreshCw, WifiOff, X } from 'lucide-react';
 import type { Actor } from '@/lib/types';
-import { attentionAccountScope, attentionCountdown, attentionFeatureCounts, attentionVisible, floatingAttention, type AttentionFeatureCounts, type AttentionItem, type AttentionTarget } from '@/lib/attention';
+import { attentionAccountScope, attentionCountdown, attentionFeatureCounts, attentionVisible, floatingAttention, notificationState, type AttentionSection, type AttentionFeatureCounts, type AttentionItem, type AttentionTarget } from '@/lib/attention';
 import { DRAFT_KIND_LABELS, type DraftItem } from '@/lib/drafts';
 import { currentWorkWeek } from '@/lib/work-weeks';
 import { prettyDate } from '@/lib/format';
@@ -14,13 +14,13 @@ interface AttentionProps {
   busy: boolean;
   onNavigate: (view: string, target?: AttentionTarget) => void;
   onSidebarChange?: (summary: SidebarAttentionSummary) => void;
+  mobileMenu?: () => void;
 }
-export interface SidebarAttentionSummary extends AttentionFeatureCounts { scope: string; stale: boolean; }
+export interface SidebarAttentionSummary extends AttentionFeatureCounts { scope: string; stale: boolean; unread: boolean; }
 interface Packet { scope: string; items: AttentionItem[]; drafts: DraftItem[]; approvedBalances: AttentionItem[]; offset: number; checkedAt: number; }
-type Section = 'current' | 'drafts' | 'balances';
 type Snoozes = Record<string, number>;
 
-function loadSnoozes(key: string): Snoozes {
+function loadNumbers(key: string): Record<string, number> {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(key) || '{}');
     if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return {};
@@ -32,15 +32,17 @@ function dueLabel(value: string) {
 }
 
 /** The alert feed has its own state. Background reads must never overwrite an open form or its revision. */
-export function AttentionCenter({ actor, busy, onNavigate, onSidebarChange }: AttentionProps) {
+export function AttentionCenter({ actor, busy, onNavigate, onSidebarChange, mobileMenu }: AttentionProps) {
   const allowed = actor.roles.includes('director') || actor.roles.includes('clerk') || actor.roles.includes('manager');
   const scope = attentionAccountScope(actor);
   const storageKey = `horte-attention-snooze-v1:${scope}`;
+  const seenKey = `horte-attention-seen-v1:${scope}`;
   const [packet, setPacket] = useState<Packet | null>(null);
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
   const [open, setOpen] = useState(false);
-  const [section, setSection] = useState<Section>('current');
+  const [section, setSection] = useState<AttentionSection>('current');
+  const [read, setRead] = useState<{ scope: string; values: Record<string, number> }>({ scope: '', values: {} });
   const lastClockWeek = useRef<{ scope: string; week: string } | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [tick, setTick] = useState(() => Date.now());
@@ -49,12 +51,16 @@ export function AttentionCenter({ actor, busy, onNavigate, onSidebarChange }: At
   const publishedSidebar = useRef('');
 
   useEffect(() => {
-    setSnoozes({ scope, values: loadSnoozes(storageKey) });
+    setSnoozes({ scope, values: loadNumbers(storageKey) });
+    setRead({ scope, values: loadNumbers(seenKey) });
     setOpen(false); setSection('current');
-    const onStorage = (event: StorageEvent) => { if (event.key === storageKey) setSnoozes({ scope, values: loadSnoozes(storageKey) }); };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === storageKey) setSnoozes({ scope, values: loadNumbers(storageKey) });
+      if (event.key === seenKey) setRead({ scope, values: loadNumbers(seenKey) });
+    };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [scope, storageKey]);
+  }, [scope, storageKey, seenKey]);
 
   useEffect(() => {
     if (!allowed) return;
@@ -115,11 +121,21 @@ export function AttentionCenter({ actor, busy, onNavigate, onSidebarChange }: At
   }, [scope, activeWeek]);
   const count = visible.reduce((total, item) => total + item.count, 0);
   const warning = !error && current && snoozes.scope === scope ? floatingAttention(visible, now, snoozes.values) : undefined;
+  const { seen, unread } = notificationState({ current: visible, drafts, balances: approvedBalances },
+    read.scope === scope ? read.values : {}, open ? section : undefined);
+  const hasUnread = unread.size > 0;
+  useEffect(() => {
+    if (!current || error || read.scope !== scope) return;
+    const saved = JSON.stringify(seen);
+    if (saved === JSON.stringify(read.values)) return;
+    setRead({ scope, values: seen });
+    try { localStorage.setItem(seenKey, saved); } catch { /* Keep read state for this session. */ }
+  }, [current, error, read, scope, seen, seenKey]);
 
   useEffect(() => {
     if (!onSidebarChange) return;
     const summary: SidebarAttentionSummary = {
-      scope, ...attentionFeatureCounts(current?.items || [], current?.drafts.length || 0, current?.approvedBalances || [], now), stale: !!error,
+      scope, ...attentionFeatureCounts(current?.items || [], current?.drafts.length || 0, current?.approvedBalances || [], now), stale: !!error, unread: hasUnread,
     };
     const signature = JSON.stringify(summary);
     // Countdowns tick every second. Publish only changed badge values so an
@@ -128,10 +144,15 @@ export function AttentionCenter({ actor, busy, onNavigate, onSidebarChange }: At
       publishedSidebar.current = signature;
       onSidebarChange(summary);
     }
-  }, [scope, current, now, error, onSidebarChange]);
+  }, [scope, current, now, error, hasUnread, onSidebarChange]);
 
 
-  function close() { setOpen(false); window.requestAnimationFrame(() => bellRef.current?.focus()); }
+  function close() { setOpen(false); window.requestAnimationFrame(() => mobileMenu ? mobileMenu() : bellRef.current?.focus()); }
+  function showNotifications() {
+    mobileMenu?.();
+    setSection(unread.values().next().value ?? 'current');
+    setOpen(true);
+  }
   function visit(item: { view: string; target?: AttentionTarget }) { if (busy) return; setOpen(false); onNavigate(item.view, item.target); }
   function hideWarning(item: AttentionItem, minutes?: number) {
     const until = minutes ? now + minutes * 60000 : item.expiresAt ? new Date(item.expiresAt).getTime() : now + 86400000;
@@ -145,14 +166,14 @@ export function AttentionCenter({ actor, busy, onNavigate, onSidebarChange }: At
 
   if (!allowed) return null;
   return <div className="attention-center">
-    <button ref={bellRef} type="button" className={`icon-button attention-bell ${error ? 'attention-stale' : ''}`} aria-label={`Attention: ${count} this-week ${count === 1 ? 'item' : 'items'}, ${drafts.length} earlier drafts, ${approvedCount} earlier approved balances${error ? ', refresh unavailable' : ''}`} aria-haspopup="dialog" aria-expanded={open} title={error ? 'Attention alerts need refresh' : 'Open current work and earlier drafts'} onClick={() => setOpen(true)}>
-      <Bell size={18}/>{count > 0 && <span className="attention-count" aria-hidden="true">{count > 99 ? '99+' : count}</span>}{(drafts.length > 0 || approvedCount > 0) && <span className="attention-earlier-dot" aria-hidden="true"/>}{error && <span className="attention-offline-dot" aria-hidden="true"/>}
+    <button ref={bellRef} type="button" className={`icon-button attention-bell ${error ? 'attention-stale' : ''}`} aria-label={`${mobileMenu ? 'Notifications' : 'Attention'}: ${hasUnread ? 'New notifications, ' : ''}${count} this-week ${count === 1 ? 'item' : 'items'}, ${drafts.length} earlier drafts, ${approvedCount} earlier approved balances${error ? ', refresh unavailable' : ''}`} aria-haspopup="dialog" aria-expanded={open} title={error ? 'Attention alerts need refresh' : 'Open current work and earlier drafts'} onClick={showNotifications}>
+      <Bell size={18}/>{mobileMenu && <>Notifications{hasUnread && <span className="profile-dot" aria-hidden="true"/>}</>}{count > 0 && <span className="attention-count" aria-hidden="true">{count > 99 ? '99+' : count}</span>}{(drafts.length > 0 || approvedCount > 0) && <span className="attention-earlier-dot" aria-hidden="true"/>}{error && <span className="attention-offline-dot" aria-hidden="true"/>}
     </button>
     <Modal open={open} onClose={close} title="Needs your attention" description="Current-week work, earlier drafts and approved balances stay separate.">
       <div className="attention-summary"><span><strong>{count}</strong> this-week {count === 1 ? 'item' : 'items'} <small>Week of {prettyDate(activeWeek)}</small></span><Button variant="ghost" disabled={checking} onClick={() => setRefresh(value => value + 1)}><RefreshCw size={15} className={checking ? 'spin' : ''}/>Refresh</Button></div>
       <div className="attention-sections" role="tablist" aria-label="Attention periods">{([
         ['current', 'This week', count], ['drafts', 'Earlier drafts', drafts.length], ['balances', 'Approved balances', approvedCount],
-      ] as const).map(([value, label, total]) => <button key={value} type="button" role="tab" id={`attention-tab-${value}`} aria-selected={section === value} aria-controls={`attention-panel-${value}`} className={section === value ? 'active' : ''} onClick={() => setSection(value)}>{label}<span>{total}</span></button>)}</div>
+      ] as const).map(([value, label, total]) => <button key={value} type="button" role="tab" id={`attention-tab-${value}`} aria-selected={section === value} aria-controls={`attention-panel-${value}`} aria-label={unread.has(value) ? `${label}, ${total}, new notifications` : undefined} className={section === value ? 'active' : ''} onClick={() => setSection(value)}>{label}{unread.has(value) && <i className="profile-dot" aria-hidden="true"/>}<span>{total}</span></button>)}</div>
       {error && <div className="attention-refresh-error" role="status"><WifiOff size={17}/><span>{error} Previously shown items may be out of date.</span></div>}
       {!current && !error ? <p className="muted">Checking your estate’s attention list…</p> : section === 'drafts' ? <div role="tabpanel" id="attention-panel-drafts" aria-labelledby="attention-tab-drafts">
         <p className="attention-period-note">Previous-week work remains in its original week. It does not add to the current-week badge or countdown warnings.</p>
@@ -181,7 +202,7 @@ export function AttentionCenter({ actor, busy, onNavigate, onSidebarChange }: At
       <small>{dueLabel(warning.dueAt!)}</small>
       <div className="attention-floating-actions"><button type="button" disabled={busy} onClick={() => visit(warning)}>{warning.actionLabel}<ArrowUpRight size={14}/></button><button type="button" onClick={() => hideWarning(warning, 10)}>Snooze 10 min</button></div>
     </aside>}
-    <span className="sr-only" role="status" aria-live="polite">{warning && !open ? `${warning.title}. Open the attention bell for the deadline and details.` : ''}</span>
+    <span className="sr-only" role="status" aria-live="polite">{warning && !open ? `${warning.title}. Open notifications for the deadline and details.` : ''}</span>
   </div>;
 }
 

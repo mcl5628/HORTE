@@ -52,7 +52,7 @@ function AnalogDial({ hour, minute, second, label }: { hour: number; minute: num
 const storageKey = (identity: string) => `horte-estate-watch-v1:${identity}`;
 
 /** Local visual preference only; no changes to estate data, permissions or deadline enforcement. */
-export function PremiumWatch({ identity }: { identity: string }) {
+export function PremiumWatch({ identity, mobileMenu }: { identity: string; mobileMenu?: () => void }) {
   const [instant, setInstant] = useState<Date | null>(null);
   const [settings, setSettings] = useState<WatchSettings>(DEFAULT_WATCH_SETTINGS);
   const [open, setOpen] = useState(false);
@@ -86,7 +86,7 @@ export function PremiumWatch({ identity }: { identity: string }) {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { setOpen(false); triggerRef.current?.focus(); }
+      if (event.key === 'Escape') { setOpen(false); if (mobileMenu) mobileMenu(); else triggerRef.current?.focus(); }
     };
     document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -94,7 +94,7 @@ export function PremiumWatch({ identity }: { identity: string }) {
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [open]);
+  }, [open, mobileMenu]);
 
   const updateSetting = (change: Partial<WatchSettings>) => {
     setSettings(previous => {
@@ -113,8 +113,9 @@ export function PremiumWatch({ identity }: { identity: string }) {
   return <div className={`horte-watch watch-theme-${settings.theme}`} ref={rootRef} data-horte-watch="2026-12-15">
     <button type="button" className={`horte-watch-trigger ${open ? 'is-open' : ''}`} ref={triggerRef}
       aria-label={`Estate clock: ${timeLabel}, East Africa Time. Open clock settings`}
-      aria-haspopup="dialog" aria-expanded={open} title="HORTE Watch — Uganda time" onClick={() => setOpen(value => !value)}>
+      aria-haspopup="dialog" aria-expanded={open} title="HORTE Watch — Uganda time" onClick={() => { mobileMenu?.(); setOpen(value => !value); }}>
       <span className="watch-trigger-icon"><Clock3 size={17} strokeWidth={1.9} /></span>
+      {mobileMenu && <span className="profile-clock-label">HORTE Watch</span>}
       <span className="watch-trigger-copy"><strong>{hours}:{minutes}</strong><small>EAT</small></span>
       <ChevronDown size={14} className="watch-trigger-chevron" aria-hidden="true" />
     </button>
@@ -122,7 +123,7 @@ export function PremiumWatch({ identity }: { identity: string }) {
       <div className="watch-panel-header">
         <span className="watch-panel-monogram"><Clock3 size={21} /></span>
         <span className="watch-panel-heading"><strong>HORTE TIMEPIECE</strong><small>Precision for every estate day</small></span>
-        <button type="button" className="watch-panel-close" aria-label="Close watch" onClick={() => { setOpen(false); triggerRef.current?.focus(); }} ref={closeRef}><X size={18} /></button>
+        <button type="button" className="watch-panel-close" aria-label="Close watch" onClick={() => { setOpen(false); if (mobileMenu) mobileMenu(); else triggerRef.current?.focus(); }} ref={closeRef}><X size={18} /></button>
       </div>
       <div className="watch-stage">
         <div className="watch-stage-overline"><span className="watch-live-dot"/> LIVE · EAST AFRICA TIME <span>UTC +03:00</span></div>
