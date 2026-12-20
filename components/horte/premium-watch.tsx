@@ -115,7 +115,7 @@ export function PremiumWatch({ identity }: { identity: string }) {
       aria-label={`Estate clock: ${timeLabel}, East Africa Time. Open clock settings`}
       aria-haspopup="dialog" aria-expanded={open} title="HORTE Watch — Uganda time" onClick={() => setOpen(value => !value)}>
       <span className="watch-trigger-icon"><Clock3 size={17} strokeWidth={1.9} /></span>
-      <span className="watch-trigger-copy"><strong>{hours}:{minutes}</strong><small>HORTE WATCH · EAT</small></span>
+      <span className="watch-trigger-copy"><strong>{hours}:{minutes}</strong><small>EAT</small></span>
       <ChevronDown size={14} className="watch-trigger-chevron" aria-hidden="true" />
     </button>
     {open && <section className="horte-watch-panel" role="dialog" aria-modal="false" aria-label="Estate watch and appearance settings">

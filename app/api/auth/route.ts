@@ -1,4 +1,4 @@
-import { hostedEstate, sessionUser, setupRequired, setup, login, logout, changePassword } from '@/lib/auth';
+import { hostedEstate, sessionUser, setupRequired, setup, login, logout, changePassword, localActivity } from '@/lib/auth';
 import { authConfigured, onlineAuthAction, onlineIdentity } from '@/lib/online-auth';
 import { ApiError, checkOrigin, response, failure } from '@/lib/http';
 export const dynamic = 'force-dynamic';
@@ -27,7 +27,8 @@ export async function POST(request: Request) {
     if (hostedEstate()) return await onlineAuthAction(request, body);
     if (body.action === 'setup') return await setup(request, body);
     if (body.action === 'login') return await login(request, body);
-    if (body.action === 'logout') return logout(request);
+    if (body.action === 'activity') return localActivity(request, body);
+    if (body.action === 'logout') return logout(request, body.session);
     if (body.action === 'changePassword') return await changePassword(request, body);
     throw new ApiError('Choose a valid account action.');
   } catch (error) {

@@ -1,5 +1,8 @@
 import type { AuthUser } from './auth';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { ApiError, response } from './http';
+import { activityDeadline, IDLE_MS } from './session-timeout';
+import { sessionHeaders, sessionId } from './session-response';
 
 const cookie = '__Host-horte_access';
 const tokenPattern = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
@@ -22,16 +25,40 @@ async function authRequest(path: string, token?: string, body?: object) {
   } catch { throw new ApiError('Sign-in is temporarily unavailable. Please retry.', 503); }
 }
 
-function accessToken(request: Request) {
-  const tokens = (request.headers.get('cookie') || '').split(';').map(v => v.trim())
-    .filter(v => v.startsWith(cookie + '=')).map(v => v.slice(cookie.length + 1));
-  return tokens.length === 1 && tokenPattern.test(tokens[0]) ? tokens[0] : null;
+// Bind both deadlines to this access token across independent Netlify instances.
+// The database credential stays server-side. Rotating it invalidates old cookies.
+function signature(value: string) {
+  const secret = process.env.HORTE_DATABASE_URL;
+  if (!secret) throw new ApiError('Online sign-in is not configured.', 503);
+  return createHmac('sha256', secret).update('horte:idle:v1:' + value).digest('base64url');
 }
 
-function sessionResponse(token = '', seconds = 0) {
+function readSession(request: Request) {
+  const tokens = (request.headers.get('cookie') || '').split(';').map(v => v.trim())
+    .filter(v => v.startsWith(cookie + '=')).map(v => v.slice(cookie.length + 1));
+  if (tokens.length !== 1) return null;
+  const parts = tokens[0].split('~');
+  const [token, idle, limit, mac] = parts;
+  if (parts.length !== 4 || !tokenPattern.test(token) || !/^[\w-]{43}$/.test(mac)) return null;
+  const expected = signature([token, idle, limit].join('~'));
+  if (!timingSafeEqual(Buffer.from(mac), Buffer.from(expected))) return null;
+  return { token, expiresAt: Number(idle), limit: Number(limit) };
+}
+
+function sessionResponse(token = '', limit = 0, deadline = Date.now() + IDLE_MS) {
   const res = response({ ok: true });
-  res.headers.set('Set-Cookie', cookie + '=' + token + '; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=' + seconds);
-  return res;
+  const expiresAt = Math.min(limit, deadline);
+  const value = [token, expiresAt, limit].join('~');
+  const signed = token ? value + '~' + signature(value) : '';
+  const seconds = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+  res.headers.set('Set-Cookie', cookie + '=' + signed + '; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=' + seconds);
+  return token ? sessionHeaders(res, token, expiresAt) : res;
+}
+
+export function onlineSessionHeaders(request: Request, res: Response) {
+  const session = readSession(request);
+  if (!session) throw new ApiError('Sign in again.', 401);
+  return sessionHeaders(res, session.token, session.expiresAt);
 }
 
 // Supabase verifies the identity. Only the estate owner ID and director-assigned
@@ -43,9 +70,9 @@ function verified(user?: SupabaseUser): AuthUser {
 }
 
 export async function onlineIdentity(request: Request): Promise<AuthUser | null> {
-  const token = accessToken(request);
-  if (!token) return null;
-  const result = await authRequest('user', token);
+  const session = readSession(request);
+  if (!session || session.expiresAt <= Date.now()) return null;
+  const result = await authRequest('user', session.token);
   if ([400, 401, 403, 404].includes(result.status)) return null;
   if (!result.ok) throw new ApiError('Unable to confirm your session. Please retry.', 503);
   const user = await result.json().catch(() => null);
@@ -54,8 +81,17 @@ export async function onlineIdentity(request: Request): Promise<AuthUser | null>
 }
 
 export async function onlineAuthAction(request: Request, body: Record<string, unknown>) {
+  if (body.action === 'activity') {
+    const session = readSession(request);
+    const now = Date.now();
+    if (!session || session.expiresAt <= now || sessionId(session.token) !== body.session)
+      throw new ApiError('Sign in again.', 401);
+    // No Supabase query on input. Every protected API still checks the user and their estate role.
+    return sessionResponse(session.token, session.limit, Math.max(session.expiresAt, activityDeadline(body.elapsed, now)));
+  }
   if (body.action === 'logout') {
-    const token = accessToken(request);
+    const token = readSession(request)?.token;
+    if (body.session !== undefined && (!token || sessionId(token) !== body.session)) return response({ok:true});
     if (token) await authRequest('logout?scope=local', token, {}).catch(() => undefined);
     return sessionResponse();
   }
@@ -75,5 +111,5 @@ export async function onlineAuthAction(request: Request, body: Record<string, un
     throw new ApiError('The sign-in service returned an invalid session.', 503);
   const { checkOnlineAccess } = await import('./online-store');
   await checkOnlineAccess(user);
-  return sessionResponse(session.access_token, Math.floor(session.expires_in));
+  return sessionResponse(session.access_token, Date.now() + Math.floor(session.expires_in * 1000));
 }

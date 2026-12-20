@@ -146,7 +146,7 @@ async function fixture(t: TestContext) {
     db.seed('members', email, { email, name, roles, active, team });
     db.sqlite.prepare('INSERT INTO auth_users (id, email, name, password_hash) VALUES (?, ?, ?, ?)').run(id, email, name, encoded);
     const token = randomBytes(32).toString('base64url');
-    db.sqlite.prepare('INSERT INTO auth_sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(createHash('sha256').update(token).digest('hex'), id, Date.now() + 600_000);
+    db.sqlite.prepare('INSERT INTO auth_sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(createHash('sha256').update('idle-v1:' + token).digest('hex'), id, Date.now() + 300_000);
     [clerk, secondClerk, manager, supervisor].find(identity => identity.id === id)!.cookie = `horte_session=${token}`;
   }
   db.seed('people', 'manager-person', { id: 'manager-person', workerNo: 'S-001', name: 'Cash Custodian', kind: 'staff', team: 'tea_casuals', staffRole: 'manager', active: true });
@@ -308,6 +308,29 @@ test('concurrent setup requests atomically create exactly one owner and one logi
   assert.equal(db.rowCount('estate_records', 'members'), 1);
   assert.equal(db.rowCount('auth_users'), 1);
   assert.equal(db.rowCount('auth_sessions'), 1);
+});
+
+test('five idle minutes expire local access, including after automatic reads', async t => {
+  database(t);
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  const setup = await setupOwner();
+  assert.match(setup.headers.get('set-cookie')!, /Max-Age=300/);
+  const session = setup.headers.get('x-horte-session');
+  assert.ok(session);
+  const activity = () => authPOST(request(owner, {action:'activity', session, elapsed:1000}));
+  now += 120_000;
+  assert.equal((await read(owner)).headers.get('x-horte-remaining-ms'), '180000');
+  assert.equal((await authPOST(request(owner, {action:'activity',session:'wrong'}))).status,401);
+  const fresh = await activity();
+  assert.equal(fresh.headers.get('x-horte-remaining-ms'),'299000');
+  now += 298_999;
+  assert.equal((await read(owner)).status,200);
+  now++;
+  assert.equal((await read(owner)).status,401);
+  assert.equal((await activity()).status,401);
+  assert.equal((await save(owner,rate(),0)).status,401);
 });
 
 test('login uses password credentials, expires sessions and invalidates the logged-out cookie', async t => {
@@ -1186,6 +1209,8 @@ test('only an independent manager can close an earlier requisition draft with a 
 });
 
 test('authenticated director can maintain staff but cannot mark attendance or approve operations',async t=>{
+ // This checks permissions on a working day. Sunday disallows even the clerk's entry.
+ t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-14T10:00:00+03:00') });
  const db=await fixture(t);
  const initial=await read(owner);
  assert.deepEqual(initial.body.actor.roles,['director']);

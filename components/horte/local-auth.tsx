@@ -2,7 +2,7 @@
 
 import { FormEvent, useEffect, useState } from 'react';
 import Image from 'next/image';
-import { AlertCircle, KeyRound, Leaf, LoaderCircle, LogIn, RefreshCw, ShieldCheck, UserPlus } from 'lucide-react';
+import { AlertCircle, KeyRound, LoaderCircle, LogIn, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { Member, PageProps } from '@/lib/types';
 import { Badge, Button, Empty, Field, Help, Input, Modal, Panel } from './ui';
 
@@ -16,7 +16,7 @@ async function readResponse<T>(response: Response): Promise<T & { error?: string
   catch { throw new Error('The HORTE server could not complete this request. Check that it is running, then try again.'); }
 }
 
-export function LocalAuth({ onAuthenticated }: { onAuthenticated: () => Promise<void> }) {
+export function LocalAuth({ onAuthenticated, expired = false }: { onAuthenticated: () => Promise<void>; expired?: boolean }) {
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -32,7 +32,7 @@ export function LocalAuth({ onAuthenticated }: { onAuthenticated: () => Promise<
       const response = await fetch('/api/auth', { cache: 'no-store', signal });
       const data = await readResponse<AuthStatus>(response);
       if (!response.ok || typeof data.setupRequired !== 'boolean') throw new Error(data.error || 'Sign-in could not be opened. Please retry.');
-      setStatus(data);
+      setStatus(expired ? { ...data, user: null } : data);
     } catch (cause) {
       if (!signal?.aborted) setError(cause instanceof Error ? cause.message : 'The HORTE server could not be reached.');
     } finally { if (!signal?.aborted) setLoading(false); }
@@ -79,40 +79,30 @@ export function LocalAuth({ onAuthenticated }: { onAuthenticated: () => Promise<
   if (!status || status.activationPending) return <Panel className="settings-card"><div className="stack"><h1>Connect to your estate</h1><p role="alert">{error}</p><div className="heading-actions"><Button onClick={() => void checkStatus()}><RefreshCw />Try again</Button></div></div></Panel>;
 
   return <div className="horte-auth">
-    <div className="horte-auth-intro">
-      <div className="horte-login-brand"><Image src="/horte-logo.webp" alt="HORTE — Hippos of the River Tea Estate" width={960} height={531} unoptimized className="horte-brand-image" priority /></div>
-      <div className="horte-auth-intro-copy">
-        <span className="horte-auth-eyebrow"><ShieldCheck size={15} /> SECURE ESTATE WORKSPACE</span>
-        <h1>{status.setupRequired ? 'A better way to run your estate.' : 'Welcome back to HORTE.'}</h1>
-        <p>{status.setupRequired ? 'Create the first owner account for this local installation and begin recording your estate with confidence.' : 'Your estate records, approvals and reports, thoughtfully organised in one place.'}</p>
+    <section className="horte-auth-form">
+      <div className="horte-login-brand">
+        <Image src="/horte-logo.webp" alt="HORTE — Hippos of the River Tea Estate" width={1685} height={933} unoptimized className="horte-brand-image" priority />
       </div>
-    </div>
-    <div className="horte-auth-grid">
-      <Panel className="horte-auth-form">
-        <div className="horte-auth-form-heading"><span className="horte-auth-form-icon">{status.setupRequired ? <UserPlus size={22} /> : <KeyRound size={22} />}</span><div><span className="horte-auth-section-label">ACCOUNT ACCESS</span><h2>{status.setupRequired ? 'Create your owner account' : 'Sign in to your estate'}</h2></div></div>
-        {status.user ? <div className="stack"><p>Signed in as <strong>{status.user.name}</strong><br /><span className="muted">{status.user.email}</span></p>{error && <Help><span role="alert">{error}</span></Help>}<Button disabled={busy} onClick={() => void onAuthenticated()}><LogIn />Open estate</Button><Button variant="secondary" disabled={busy} onClick={() => void switchAccount()}>Use another account</Button></div> : <form onSubmit={submit} className="stack horte-auth-fields">
-          {status.setupRequired && <Field label="Your full name *"><Input name="name" autoComplete="name" value={name} onChange={event => setName(event.target.value)} required minLength={2} maxLength={100} disabled={busy} /></Field>}
-          <Field label="Sign-in email *" hint={status.online ? "Use the email registered for your estate account." : "Used to identify this local account."}><Input name="email" type="email" autoComplete="username" value={email} onChange={event => setEmail(event.target.value)} required maxLength={254} disabled={busy} autoCapitalize="none" spellCheck={false} /></Field>
-          <Field label="Password *" hint={status.setupRequired ? passwordHint : undefined}><Input name="password" type="password" autoComplete={status.setupRequired ? 'new-password' : 'current-password'} value={password} onChange={event => setPassword(event.target.value)} required minLength={status.setupRequired ? 10 : undefined} maxLength={256} disabled={busy} /></Field>
-          {status.setupRequired && <Field label="Confirm password *"><Input name="confirmPassword" type="password" autoComplete="new-password" value={confirmation} onChange={event => setConfirmation(event.target.value)} required minLength={10} maxLength={256} disabled={busy} /></Field>}
-          {error && <div className="help-note" role="alert" style={{ color: '#963b2e', background: '#fff5f0' }}><AlertCircle size={17} style={{ display: 'inline', verticalAlign: 'middle', marginRight: 6 }} />{error}</div>}
-          <Button type="submit" disabled={busy} className="horte-auth-submit">{busy ? <LoaderCircle className="spin" /> : <LogIn />}{busy ? 'Opening your estate…' : status.setupRequired ? 'Create owner & open estate' : 'Sign in securely'}</Button>
-          <p className="horte-auth-hint">{status.setupRequired ? 'Keep this password somewhere safe. It is used only for this HORTE installation.' : status.online ? 'Use your Supabase account password. Contact the director if you need access.' : 'Need a password? Ask your estate director to create or reset your local sign-in in Estate settings.'}</p>
-        </form>}
-        <div className="horte-auth-form-bottom"><ShieldCheck size={16} /><span>{status.online ? 'Private online access' : 'Private local access'} · Uganda estate time</span></div>
-      </Panel>
-      <Panel className="horte-auth-story">
-        <div className="horte-auth-story-content">
-          <span className="horte-auth-story-tag"><Leaf size={17}/> ROOTED IN YOUR ESTATE</span>
-          <h2>Every record matters. <em>Every detail connects.</em></h2>
-          <p>Tea, coffee, Hass, attendance and flexible pay requisitions—one dependable home for day-to-day estate operations.</p>
-          <div className="horte-auth-story-points">
-            <div><span className="horte-auth-point-icon"><ShieldCheck size={17}/></span><div><strong>Clear role separation</strong><small>Only authorised staff can make or approve changes.</small></div></div>
-            <div><span className="horte-auth-point-icon"><Leaf size={17}/></span><div><strong>Traceable estate reports</strong><small>Daily field work and financial records stay linked.</small></div></div>
-          </div>
-
-        </div>
-      </Panel>
+      <h1>{status.setupRequired ? 'Create your owner account' : expired ? 'Session expired' : 'Welcome back'}</h1>
+      {!status.user && <p className="horte-auth-subtitle">{status.setupRequired
+        ? 'Set up the first account for this local installation.'
+        : expired ? 'HORTE signs you out after 5 minutes of inactivity. Sign in again to continue.'
+        : 'Sign in to your estate workspace.'}</p>}
+      {status.user ? <div className="stack horte-auth-fields"><p>Signed in as <strong>{status.user.name}</strong><br /><span className="muted">{status.user.email}</span></p>{error && <Help><span role="alert">{error}</span></Help>}<Button disabled={busy} onClick={() => void onAuthenticated()}><LogIn />Open estate</Button><Button variant="secondary" disabled={busy} onClick={() => void switchAccount()}>Use another account</Button></div> : <form onSubmit={submit} className="stack horte-auth-fields">
+        {status.setupRequired && <Field label="Your full name"><Input name="name" autoComplete="name" value={name} onChange={event => setName(event.target.value)} required minLength={2} maxLength={100} disabled={busy} /></Field>}
+        <Field label="Email address"><Input name="email" type="email" autoComplete="username" value={email} onChange={event => setEmail(event.target.value)} required maxLength={254} disabled={busy} autoCapitalize="none" spellCheck={false} /></Field>
+        <Field label="Password" hint={status.setupRequired ? passwordHint : undefined}><Input name="password" type="password" autoComplete={status.setupRequired ? 'new-password' : 'current-password'} value={password} onChange={event => setPassword(event.target.value)} required minLength={status.setupRequired ? 10 : undefined} maxLength={256} disabled={busy} /></Field>
+        {status.setupRequired && <Field label="Confirm password"><Input name="confirmPassword" type="password" autoComplete="new-password" value={confirmation} onChange={event => setConfirmation(event.target.value)} required minLength={10} maxLength={256} disabled={busy} /></Field>}
+        {error && <div className="help-note" role="alert" style={{ color: '#963b2e', background: '#fff5f0' }}><AlertCircle size={17} style={{ display: 'inline', verticalAlign: 'middle', marginRight: 6 }} />{error}</div>}
+        <Button type="submit" disabled={busy} className="horte-auth-submit">{busy ? <LoaderCircle className="spin" /> : <LogIn />}{busy ? 'Opening your estate…' : status.setupRequired ? 'Create owner & open estate' : 'Sign in securely'}</Button>
+        <p className="horte-auth-hint">{status.setupRequired ? 'Keep this password somewhere safe. It is used only for this HORTE installation.' : status.online ? 'Use your Supabase password. For access, contact your estate director.' : 'Need help signing in? Ask your estate director to reset your password in Estate settings.'}</p>
+      </form>}
+      <div className="horte-auth-form-bottom"><ShieldCheck size={16} /><span>{status.online ? 'Private online access' : 'Private local access'} · Uganda (EAT)</span></div>
+    </section>
+    <div className="horte-auth-landscape" aria-hidden="true">
+      <span>Uganda</span>
+      <p>Hippos of the River<br/>Tea Estate</p>
+      <div>Tea <i/> Coffee <i/> Hass avocado</div>
     </div>
   </div>;
 }

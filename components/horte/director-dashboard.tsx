@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState, type ReactNode } from 'react';
-import { ArrowUpRight, Banknote, CalendarDays, ChevronRight, CircleCheck, Clock3, Leaf, Printer, ReceiptText } from 'lucide-react';
+import { ArrowUpRight, Banknote, Bell, CalendarDays, ChevronRight, CircleCheck, Clock3, Leaf, Printer, ReceiptText, UsersRound } from 'lucide-react';
 import { Pie, PieChart, Tooltip } from 'recharts';
 import type { AttentionTarget } from '@/lib/attention';
 import { directorDashboard, type DirectorReport } from '@/lib/director-dashboard';
@@ -66,7 +66,7 @@ function WatchList({ report: r, weekStart, open }: { report: DirectorReport; wee
   });
   for (const item of r.stock) alerts.push({ label: item.title, detail: item.actionLabel, view: item.view, target: item.target });
   return <Panel className="director-card director-watch">
-    <div className="director-head"><h2>Needs attention</h2><Badge tone={alerts.length ? 'amber' : 'green'}>{alerts.length} open</Badge></div>
+    <div className="director-head"><h2><Bell size={18}/>Needs attention</h2><Badge tone={alerts.length ? 'amber' : 'green'}>{alerts.length} open</Badge></div>
     {!alerts.length && <p className="director-clear"><CircleCheck size={19}/>No outstanding alerts for this week.</p>}
     <div className="director-watch-items">
       {alerts.map((alert, i) => <button key={i} onClick={() => open(alert.view, { weekStart, ...alert.target })}>
@@ -126,7 +126,7 @@ function WeeklyWorkers({ report }: { report: DirectorReport }) {
   }));
   return <Panel className="director-card">
     <div className="director-head">
-      <h2>Weekly workers by sector</h2>
+      <h2><UsersRound size={19}/>Weekly workers by sector</h2>
       <Badge tone={workerTotal ? 'green' : 'neutral'}>{number(workerTotal)} {workerTotal === 1 ? 'worker' : 'workers'}</Badge>
     </div>
     {workerTotal === 0 ? <p className="director-note">No workers recruited for this week.</p> :
@@ -168,7 +168,7 @@ export function DirectorDashboard({ state, actor, weekStart, setWeekStart, onNav
         <div className="director-head"><h2><ReceiptText size={19}/>Funding requested</h2>
           <span>{requests.length ? requests.length + (requests.length === 1 ? ' request' : ' requests') : 'No submission'}</span>
         </div>
-        <div className="director-amount"><small>UGX</small> {requests.length ? currency(r.requested) : '—'}</div>
+        {requests.length > 0 && <div className="director-amount"><small>UGX</small> {currency(r.requested)}</div>}
         {reconciliation ? <>
           <div className="director-funding-parts">
             <div>Wage funding<strong>{money(reconciliation.wageRequest)}</strong></div>
@@ -185,7 +185,7 @@ export function DirectorDashboard({ state, actor, weekStart, setWeekStart, onNav
             <small>{req.funding.confirmed ? money(req.funding.confirmed) + ' received' : req.funding.pending ? 'Awaiting manager' : 'Mobile Money'}</small>
           </button>
           </div>)}
-        </> : <p>The manager’s requisition will appear here once it has been sent to you.</p>}
+        </> : <p>The manager’s requisition will appear here once submitted.</p>}
         <button className="director-calendar" onClick={() => open('calendar')}>
           <CalendarDays size={17}/><span>{r.dayRows.length} working {r.dayRows.length === 1 ? 'day' : 'days'}
             {r.payday ? ' · Payday ' + workDayLabel(r.payday) : r.dayRows.length ? ' · Payday unconfirmed' : ' · Estate closed'}

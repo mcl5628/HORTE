@@ -4,12 +4,12 @@
 
 This is a visual and typography update to the current HORTE estate manager.
 
-- Forest Mist background with non-animated, glass-like circular decoration.
-- Larger, higher-contrast text and clearer form labels.
-- More polished button shapes, responsive hover/focus feedback and card shadows.
-- Premium sign-in experience with an estate-themed identity panel, preserving the secure local sign-in and account controls.
+- A white sidebar with the full-color HORTE logo, evergreen navigation highlights and a light grey workspace.
+- A standalone sign-in page with an illustrated tea landscape that adapts to smaller screens.
+- Consistent form labels, buttons, financial figures and status indicators.
+- Responsive payroll controls that keep all six sections visible on small screens.
 - Enhanced read-only Analytics dashboard presentation, including more legible metrics, filter buttons, tables, charts and source notes.
-- MCL Tech credit and a support link to https://wa.me/256703974176 (0703974176), in the sidebar and footer, retained from the earlier visual update.
+- The sidebar and footer credit MCL Tech without displaying a contact button or phone number.
 
 The application rules, data calculations, database and access permissions are not changed.
 

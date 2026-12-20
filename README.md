@@ -49,6 +49,8 @@ The initial owner has **director, manager and clerk** roles so setup can be comp
 
 Creating a worker record does not create a login. Adding an account does not email an invitation. Password resets end the target member’s existing sessions, including your current session if you reset your own password. Another active director can reset a member’s password through the credentials panel.
 
+HORTE signs users out after five minutes without input. A warning appears with 30 seconds left. Select **Stay signed in** to continue, and save unfinished entries before leaving the device. Activity in another tab using the same login counts. Background updates and opening the tab alone do not extend the session. The server checks the deadline for both local and hosted access. The existing maximum session lifetime still applies.
+
 | Role | Responsibility |
 | --- | --- |
 | Director | Estate-wide review, people records and account access; provides payroll cash outside the application |
