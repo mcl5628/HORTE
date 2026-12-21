@@ -185,13 +185,13 @@ export function AttentionCenter({ actor, busy, onNavigate, onSidebarChange, mobi
         </article>)}</div> : <div className="attention-clear"><CheckCircle2 size={30}/><h3>No earlier drafts</h3><p>{error ? 'Refresh after reconnecting to confirm the latest records.' : 'No unfinished previous-week records are available for your role.'}</p></div>}
         {drafts.length > 12 && <p className="attention-footnote">Showing 12 of {drafts.length} drafts. Open Drafts for the complete list and week filters.</p>}
       </div> : <div role="tabpanel" id={`attention-panel-${section}`} aria-labelledby={`attention-tab-${section}`}>
-        {section === 'balances' && <p className="attention-period-note">Earlier approved wages remain owed against their original payroll week. These balances are separate from unapproved drafts and current-week wages.</p>}
+        {section === 'balances' && <p className="attention-period-note">Earlier wages and supplier payments stay with their original records. Confirm whether a payment was made before paying again.</p>}
         {(section === 'current' ? visible : approvedBalances).length ? <div className="attention-list">{(section === 'current' ? visible : approvedBalances).map(item => <article key={item.id} className={`attention-item attention-${item.severity}`}>
           <div className="attention-item-top"><strong>{item.title}</strong><Badge tone={item.severity === 'urgent' ? 'red' : item.severity === 'warning' ? 'amber' : 'neutral'}>{item.count}</Badge></div>
           <p>{item.detail}</p>
           {item.dueAt && <div className="attention-deadline"><Clock3 size={14}/><span><span aria-live="off">{attentionCountdown(item.dueAt, now)}</span><small>{dueLabel(item.dueAt)}</small></span></div>}
           <button type="button" className="attention-action" disabled={busy} onClick={() => visit(item)}>{item.actionLabel}<ArrowUpRight size={14}/></button>
-        </article>)}</div> : <div className="attention-clear"><CheckCircle2 size={32}/><h3>{error ? 'Alerts are unavailable' : section === 'current' ? 'Current week is clear' : 'No earlier approved wage balances'}</h3><p>{error ? 'Reconnect to HORTE and refresh this list.' : section === 'current' ? 'Previous-week unfinished records are kept in Earlier drafts.' : 'There are no recorded outstanding approved wage balances from earlier weeks.'}</p></div>}
+        </article>)}</div> : <div className="attention-clear"><CheckCircle2 size={32}/><h3>{error ? 'Alerts are unavailable' : section === 'current' ? 'Current week is clear' : 'No earlier approved balances'}</h3><p>{error ? 'Reconnect to HORTE and refresh this list.' : section === 'current' ? 'Previous-week unfinished records are kept in Earlier drafts.' : 'No outstanding balances from earlier weeks require your attention.'}</p></div>}
       </div>}
       <p className="attention-footnote">Refreshes every 30 seconds while HORTE is open. Countdown times use the server’s Uganda-time clock. Earlier drafts never trigger floating warnings. Snoozing does not complete work.</p>
     </Modal>
@@ -214,7 +214,7 @@ export function SidebarAttentionBadge({ summary, view }: { summary: SidebarAtten
   if (!count && !balances) return null;
   const stale = summary?.stale ? ' · Last known count; refresh unavailable' : '';
   const currentLabel = `${count} ${view === 'drafts' ? 'previous-week drafts' : 'current-week attention items'}${stale}`;
-  const balanceLabel = `${balances} earlier approved unpaid wage ${balances === 1 ? 'balance' : 'balances'}${stale}`;
+  const balanceLabel = `${balances} earlier approved unpaid ${view === 'expenses' ? 'supplier' : 'wage'} ${balances === 1 ? 'balance' : 'balances'}${stale}`;
   const display = (value: number) => value > 99 ? '99+' : value;
   return <span className={`nav-attention-indicators${summary?.stale ? ' nav-attention-stale' : ''}`}>
     {count > 0 && <span className="nav-attention-badge" title={currentLabel}><span aria-hidden="true">{display(count)}</span><span className="sr-only">, {currentLabel}</span></span>}

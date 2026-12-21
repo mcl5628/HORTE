@@ -1,14 +1,14 @@
 'use client';
 
 import { isActiveManager } from '@/lib/staff';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { Printer, Smartphone } from 'lucide-react';
 import { attachmentUrl, uploadFile } from '@/lib/client';
 import { getWeek, requisitionsForWeek, transferRoom } from '@/lib/domain';
 import { casualClock } from '@/lib/casual-register';
 import { hasRole, money, prettyDate, weekLabel } from '@/lib/format';
-import { mobileWages, requestTransfers, transferStatus } from '@/lib/mobile-money';
+import { DIRECT_TRANSFER, mobileWages, receivesTransfer, receivingManagers, transferStatus } from '@/lib/mobile-money';
 import type { MobileTransfer, PageProps, PayRequisition } from '@/lib/types';
 import { Badge, Button, Field, Help, Input, Panel, Select } from './ui';
 
@@ -34,70 +34,106 @@ function Allocation({ amount, maxWages, maxExpenses }: { amount: number; maxWage
   </>;
 }
 
-function SendTransfer({ props, request }: { props: PageProps; request: PayRequisition }) {
+type TransferFormProps = { props: PageProps; request?: PayRequisition };
+
+function TransferEntry({ props, request, hasTransfers }: TransferFormProps & { hasTransfers: boolean }) {
+  // Reopening a funded record or receiving a new transfer snapshot starts in receipt view.
+  const [open, setOpen] = useState(!hasTransfers);
+  if (!open) return <div>
+    <Button type="button" variant="secondary" disabled={props.busy} onClick={() => setOpen(true)}>
+      {request && hasTransfers ? 'Record next instalment' : 'New transfer'}
+    </Button>
+  </div>;
+  return <SendTransfer props={props} request={request} onClose={() => setOpen(false)} />;
+}
+
+function SendTransfer({ props, request, onClose }: TransferFormProps & { onClose: () => void }) {
   const { state, weekStart, busy, dispatch, notify } = props;
-  const room = transferRoom(state, getWeek(state, weekStart), request);
-  const [amount, setAmount] = useState(String(room.remaining));
+  const room = request && transferRoom(state, getWeek(state, weekStart), request);
+  const managers = receivingManagers(state);
+  const [amount, setAmount] = useState(room ? String(room.remaining) : '');
+  const partial = !!room && Number(amount) < room.remaining;
   const [saving, setSaving] = useState(false);
+  const submitting = useRef(false);
   const [evidence, setEvidence] = useState<string>();
   const [sentAt] = useState(localMinute);
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy || submitting.current) return;
     const data = new FormData(event.currentTarget);
     const file = data.get('proof');
-    if (busy || saving || !window.confirm('Record ' + money(Number(amount)) + ' already sent to ' + request.directorSubmittedByName + ' on ' + data.get('phone') + '?')) return;
+    const recipient = request?.directorSubmittedByName || managers.find(m => m.email === data.get('managerEmail'))?.name || 'the manager';
+    if (!window.confirm('Record ' + money(Number(amount)) + ' already sent to ' + recipient + ' on ' + data.get('phone') + '?')) return;
+    submitting.current = true;
     setSaving(true);
+    let saved = false;
     try {
       let attachmentId = evidence;
       if (!attachmentId && file instanceof File && file.size) {
         attachmentId = await uploadFile(file, 'transfer');
         setEvidence(attachmentId);
       }
-      await dispatch('transfer.send', { weekStart, requestId: request.id, amount: Number(amount), wages: Number(data.get('wages')),
+      saved = await dispatch('transfer.send', { weekStart, ...(request ? { requestId: request.id } : { direct: true, managerEmail: data.get('managerEmail') }),
+        amount: Number(amount), wages: Number(data.get('wages')),
         network: data.get('network'), phone: data.get('phone'), reference: data.get('reference'), sentAt: data.get('sentAt'),
         note: data.get('note'), ...(attachmentId && { attachmentId }) });
+      if (saved) onClose();
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Could not record the transfer.', 'error');
-    } finally { setSaving(false); }
+    } finally {
+      if (!saved) {
+        submitting.current = false;
+        setSaving(false);
+      }
+    }
   }
   return <Panel className="panel-pad">
     <form className="stack" onSubmit={send}>
-      <h2>Record money sent</h2>
-      <Help>Send the money through Mobile Money first. Record the transfer to {request.directorSubmittedByName}{request.payrollSupplement ? ' for wages only' : ', including supplier funds'}. HORTE only records the transfer.</Help>
+      <h2>{request ? 'Record money sent' : 'Transfer without a requisition'}</h2>
+      {request ? <Help>Record the transfer to {request.directorSubmittedByName || 'the manager'}. The full remaining amount is selected. Explain any partial transfer.</Help> :
+        <Help>Record a Mobile Money transfer already made to a manager. Explain its purpose. Only the wage portion counts towards this week’s payroll. This does not create a requisition or mark an invoice paid.</Help>}
+      {!request && !managers.length && <Help tone="warning">Assign an active manager sign-in in Estate settings before recording a transfer.</Help>}
       <fieldset className="form-grid" disabled={busy || saving}>
+        {!request && <Field label="Receiving manager"><Select name="managerEmail" required defaultValue="">
+          <option value="">Choose manager</option>{managers.map(m => <option key={m.email} value={m.email}>{m.name} · {m.email}</option>)}
+        </Select></Field>}
         <Field label="Network"><Select name="network" required defaultValue=""><option value="" disabled>Choose network</option><option>MTN</option><option>Airtel</option></Select></Field>
         <Field label="Manager’s Mobile Money number"><Input type="tel" name="phone" required autoComplete="off" placeholder="07XX XXX XXX"/></Field>
         <Field label="Transaction ID"><Input {...referenceProps} placeholder="From the Mobile Money message"/></Field>
         <Field label="Sent on (Uganda time)"><Input name="sentAt" type="datetime-local" required defaultValue={sentAt}/></Field>
-        <Field label="Amount sent (UGX)" hint={'Up to ' + money(room.remaining)}>
-          <Input {...numberProps} min={1} max={room.remaining} name="amount" value={amount} onChange={e => setAmount(e.target.value)}/>
+        <Field label="Amount sent (UGX)" hint={room ? 'Up to ' + money(room.remaining) : 'Total sent to the manager'}>
+          <Input {...numberProps} min={1} max={room?.remaining} name="amount" value={amount} onChange={e => setAmount(e.target.value)}/>
         </Field>
-        <Field label="Transfer evidence (optional)" hint="JPG, PNG, WebP or PDF up to 10 MB. Hide PINs and personal balances.">
+        {!props.actor.online && <Field label="Transfer evidence (optional)" hint="JPG, PNG, WebP or PDF up to 10 MB. Hide PINs and personal balances.">
           <Input type="file" name="proof" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={() => setEvidence(undefined)}/>
-        </Field>
-        <Allocation key={amount} amount={Number(amount)} maxWages={room.wageRoom} maxExpenses={room.expenseRoom}/>
-        <Field label={Number(amount) < room.remaining ? 'Reason for partial funding' : 'Note (optional)'}>
-          <Input name="note" required={Number(amount) < room.remaining} maxLength={500}/>
+        </Field>}
+        {room ? <Allocation key={amount} amount={Number(amount)} maxWages={room.wageRoom} maxExpenses={room.expenseRoom}/> :
+          <Field label="For wages (UGX)" hint="Enter 0 for a non-payroll transaction."><Input {...numberProps} name="wages" min={0} max={Number(amount)} defaultValue="0"/></Field>}
+        <Field label={!request ? 'Transaction note (required)' : partial ? 'Reason for partial funding' : 'Note (optional)'}>
+          <Input name="note" required={!request || partial} maxLength={500}/>
         </Field>
       </fieldset>
-      <div><Button type="submit" disabled={busy || saving}>{saving ? 'Saving…' : 'Record transfer'}</Button></div>
+      <div className="form-actions">
+        <Button type="button" variant="secondary" disabled={busy || saving} onClick={onClose}>Cancel</Button>
+        <Button type="submit" disabled={busy || saving || (!request && !managers.length)}>{saving ? 'Saving…' : 'Record transfer'}</Button>
+      </div>
     </form>
   </Panel>;
 }
 
-function Receipt({ transfer: t, request, props }: { transfer: MobileTransfer; request: PayRequisition; props: PageProps }) {
+function Receipt({ transfer: t, request, props }: { transfer: MobileTransfer; request?: PayRequisition; props: PageProps }) {
   const { actor, state, weekStart, dispatch, busy } = props;
   const week = getWeek(state, weekStart);
   const [received, setReceived] = useState('');
   const [printing, setPrinting] = useState(false);
   const confirmed = t.confirmation;
   const pending = !confirmed && !t.report;
-  const canAcknowledge = hasRole(actor, 'manager') && actor.id === t.managerId && !confirmed;
+  const canAcknowledge = receivesTransfer(t, actor) && !confirmed;
   const canResolve = hasRole(actor, 'director') && t.report && !confirmed;
   const available = mobileWages(state, week).available(t);
   const canWithdraw = hasRole(actor, 'clerk') && available > 0;
   const managers = state.people.filter(isActiveManager);
-  const room = requestTransfers(week, request);
+  const room = request ? transferRoom(state, week, request) : { remaining: 0, wageRoom: 0, expenseRoom: 0 };
   const differs = received !== '' && Number(received) !== t.amount;
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -126,14 +162,14 @@ function Receipt({ transfer: t, request, props }: { transfer: MobileTransfer; re
       <h2>{confirmed?.amount ? 'Mobile Money acknowledgement' : 'Mobile Money transfer'}</h2>
       <Badge tone={confirmed?.amount ? 'green' : pending ? 'amber' : 'red'}>{transferStatus(t)}</Badge>
     </div>
-    <p className="muted">HORTE · {weekLabel(weekStart)} · {request.kind === 'supplementary' ? 'Supplementary' : 'Pay'} requisition · {request.id}</p>
+    <p className="muted">HORTE · {weekLabel(weekStart)} · {request ? (request.kind === 'supplementary' ? 'Supplementary' : 'Pay') + ' requisition · ' + request.id : 'Direct transfer without requisition'}</p>
     <dl className="mobile-values">
       <div><dt>Transaction ID</dt><dd>{t.reference}</dd></div>
       <div><dt>Director</dt><dd>{t.sentByName}</dd></div>
       <div><dt>Sent</dt><dd>{money(t.amount)}</dd><small>{timestamp(t.sentAt)}</small></div>
       <div><dt>Manager</dt><dd>{t.managerName}</dd><small>{t.network} · {t.phone}</small></div>
       <div><dt>Wage portion</dt><dd>{money(confirmed?.wages ?? t.wages)}</dd></div>
-      <div><dt>Expense portion</dt><dd>{money(confirmed ? confirmed.amount - confirmed.wages : t.amount - t.wages)}</dd></div>
+      <div><dt>{request ? 'Expense portion' : 'Other funds'}</dt><dd>{money(confirmed ? confirmed.amount - confirmed.wages : t.amount - t.wages)}</dd></div>
       {confirmed && <><div><dt>Amount received</dt><dd>{money(confirmed.amount)}</dd></div>
         <div><dt>Confirmed by</dt><dd>{confirmed.name}</dd><small>{timestamp(confirmed.at)}</small></div></>}
     </dl>
@@ -153,11 +189,11 @@ function Receipt({ transfer: t, request, props }: { transfer: MobileTransfer; re
       </div>
       <Button type="submit" disabled={busy || !received || (!!t.report && differs)}>{differs ? 'Report discrepancy' : 'Acknowledge receipt'}</Button>
     </form>}
-    {canResolve && t.report && t.report.amount > room.remaining + t.amount && <Help tone="warning">The reported amount exceeds this requisition. Check the original transfer with the manager before confirming receipt.</Help>}
+    {canResolve && t.report && t.report.amount > room.remaining + t.amount && <Help tone="warning">The reported amount exceeds the recorded funding. Check the original transfer with the manager before confirming receipt.</Help>}
     {canResolve && t.report && t.report.amount <= room.remaining + t.amount && <form onSubmit={submit} className="mobile-form">
       <Help>Check the transfer with the manager. Accept the reported amount only after verification. Any shortfall reopens for a further transfer.</Help>
       <div className="form-grid">
-        <Allocation amount={t.report.amount} maxWages={room.wageRoom + t.wages} maxExpenses={room.expenseRoom + t.amount - t.wages}/>
+        <Allocation key={room.wageRoom + ':' + room.expenseRoom} amount={t.report.amount} maxWages={room.wageRoom + t.wages} maxExpenses={room.expenseRoom + t.amount - t.wages}/>
         <Field label="Resolution explanation"><Input name="note" required maxLength={500}/></Field>
       </div>
       <Button type="submit" disabled={busy}>Accept reported amount</Button>
@@ -187,30 +223,44 @@ export function MobileMoneyPage(props: PageProps) {
   const week = getWeek(state, weekStart);
   const requests = requisitionsForWeek(week).filter(r => r.directorSubmittedAt && !r.returnedAt && !r.cancelledAt).reverse();
   const [selected, setSelected] = useState(props.recordId);
-  const request = requests.find(r => r.id === selected) ?? requests[0];
-  if (!request) return <Panel className="panel-pad"><h2>Mobile Money</h2><p>The manager must send a requisition to the director before a transfer can be recorded for this week.</p></Panel>;
+  useEffect(() => setSelected(props.recordId), [props.recordId]);
+  const direct = (week.transfers ?? []).filter(t => !t.requestId).reverse();
+  const director = hasRole(actor, 'director');
+  const request = selected === DIRECT_TRANSFER ? undefined : requests.find(r => r.id === selected) ?? requests[0];
+  const picker = <Field label="Funding record"><Select value={request?.id ?? DIRECT_TRANSFER} onChange={e => setSelected(e.target.value)}>
+    {requests.map(r => <option key={r.id} value={r.id}>{r.payrollSupplement ? 'Supplementary payroll' : r.kind === 'supplementary' ? 'Supplementary' : 'Regular'} · {timestamp(r.directorSubmittedAt!)} · {money(r.total)}</option>)}
+    {(director || direct.length > 0) && <option value={DIRECT_TRANSFER}>Without a requisition · {direct.length} transfers</option>}
+  </Select></Field>;
+  if (!request) return <>
+    <Panel className="panel-pad"><h2>Mobile Money</h2>
+      {(requests.length || director || direct.length) ? picker : <p>No requisitions or direct transfers for this week.</p>}
+    </Panel>
+    {director && <TransferEntry key={DIRECT_TRANSFER + ':' + direct.length} props={props} hasTransfers={direct.length > 0}/>}
+    {direct.map(t => <Receipt key={t.id + transferStatus(t)} transfer={t} props={props}/>)}
+  </>;
   const room = transferRoom(state, week, request);
   return <>
     <Panel className="panel-pad mobile-overview">
       <div className="director-head"><h2><Smartphone/>Mobile Money</h2><Badge tone={room.disputed ? 'red' : room.pending ? 'amber' : room.remaining ? 'neutral' : 'green'}>
         {room.disputed ? 'Discrepancy' : room.pending ? 'Awaiting manager' : room.remaining ? room.confirmed ? 'Partly funded' : 'Awaiting transfer' : room.covered ? 'Covered' : 'Fully funded'}
       </Badge></div>
-      <Field label="Requisition"><Select value={request.id} onChange={e => setSelected(e.target.value)}>
-        {requests.map(r => <option key={r.id} value={r.id}>{r.payrollSupplement ? 'Supplementary payroll' : r.kind === 'supplementary' ? 'Supplementary' : 'Regular'} · {timestamp(r.directorSubmittedAt!)} · {money(r.total)}</option>)}
-      </Select></Field>
+      {picker}
       <dl className="mobile-values">
         <div><dt>Requested</dt><dd>{money(request.total)}</dd></div>
         <div><dt>Awaiting confirmation</dt><dd>{money(room.pending + room.disputed)}</dd></div>
         <div><dt>Received by manager</dt><dd>{money(room.confirmed)}</dd></div>
         <div><dt>Still to send</dt><dd>{money(room.remaining)}</dd></div>
       </dl>
-      {!!room.covered && <Help>{money(room.covered)} of this request is already covered by other wage funds.</Help>}
+      {!!room.remaining && <p>Still to send for wages <strong>{money(room.wageRoom)}</strong> · for expenses <strong>{money(room.expenseRoom)}</strong></p>}
+      {!!room.wageReduction && <Help>Other wage funds already cover {money(room.wageReduction)} of this request.</Help>}
+      {!!room.weekWageExcess && <Help tone="warning">Review {money(room.weekWageExcess)} above this week’s wage plan, including pending transfers.</Help>}
       {request.payrollSupplement && <p className="muted">Wages only · Original requisition {request.payrollSupplement.originalId}</p>}
       {!request.directorSubmittedBy && <Help tone="warning">This historical requisition has no receiving manager account. Its transfer history is read-only.</Help>}
       <p className="muted">All funds go to {request.directorSubmittedByName || 'the manager'}. Only confirmed wage withdrawals enter payroll cash.</p>
     </Panel>
     {hasRole(actor, 'director') && room.remaining > 0 && !!request.directorSubmittedBy &&
-      <SendTransfer key={request.id + ':' + room.entries.length + ':' + room.remaining} request={request} props={props}/>}
+      <TransferEntry key={request.id + ':' + room.entries.length + ':' + room.wageRoom + ':' + room.expenseRoom}
+        request={request} props={props} hasTransfers={room.entries.length > 0}/>}
     {room.entries.slice().reverse().map(t => <Receipt key={t.id + transferStatus(t)} transfer={t} request={request} props={props}/>)}
   </>;
 }

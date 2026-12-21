@@ -199,14 +199,42 @@ test('director adds active manager and clerk staff records independently of sign
   assert.equal(after.cash[0].managerId, activeManager.id);
 });
 
+test('a noted director transfer is acknowledged and persists without a requisition', async t => {
+  const db = await fixture(t);
+  const weekStart = '2020-01-06';
+  const payload = { weekStart, direct: true, managerEmail: manager.email, amount: 28000, wages: 8000,
+    phone: '0771234567', network: 'MTN', reference: 'DIR-123', sentAt: '2020-01-10T11:00', note: 'Field costs and wage advance' };
+  const action = {type: 'transfer.send', payload};
+  assert.equal((await save(owner, { ...action, payload: { ...payload, note: '' } }, db.revision())).status, 400);
+  assert.equal((await save(clerk, action, db.revision())).status, 400);
+  const post = await save(owner, action, db.revision());
+  assert.equal(post.status, 200);
+  assert.equal((await save(owner, action, db.revision())).status, 400);
+  const week = getWeek((await read(manager)).body.state, weekStart);
+  assert.equal(week.requisition, undefined);
+  const transfer = week.transfers![0];
+  assert.equal(transfer.note, payload.note);
+  const ack = {type:'transfer.acknowledge',payload:{weekStart,transferId:transfer.id,amount:payload.amount}};
+  assert.equal((await save(manager, ack, db.revision())).status, 200);
+  closeDatabase(db.directory);
+  const saved = getWeek((await read(owner)).body.state,weekStart).transfers![0];
+  assert.equal(saved.confirmation?.by, manager.id);
+  assert.equal(saved.confirmation?.wages, 8000);
+  assert.equal(saved.requestId, undefined);
+});
+
 test('Mobile Money proof, director send, manager acknowledgement and linked clerk withdrawal persist exactly once', async t => {
   const db = await fixture(t);
   const weekStart = '2020-01-06', time = '2020-01-10T06:00:00Z';
   const source = emptyState();
   const snapshot = previewRequisition(source, weekStart, addDays(weekStart, 4), [], {}, new Date(time)).snapshot;
+  const expense = { id: 'funded-transport', date: weekStart, crop: 'tea', category: 'transport', asset: 'Truck',
+    supplier: 'Transporter', description: 'Tea transport', amount: 10000, paid: 0, reference: 'INV-1',
+    approvedAt: time, approvedBy: manager.id };
+  db.seed('expenses', expense.id, expense);
   const req = { ...snapshot, id: 'release', submittedAt: time, submittedBy: clerk.id, submittedByName: clerk.name,
     approvedAt: time, approvedBy: manager.id, directorSubmittedAt: time, directorSubmittedBy: manager.id, directorSubmittedByName: manager.name,
-    total: 30000, wages: 20000, wageRequest: 20000, expenseTotal: 10000 };
+    total: 30000, wages: 20000, wageRequest: 20000, expenseTotal: 10000, expenses: [{ expense, requested: 10000 }] };
   db.seed('weeks', weekStart, { ...getWeek(source, weekStart), requisition: req });
   const form = new FormData();
   form.set('file', new File(['%PDF-1.4 test transfer'], 'money.pdf', { type: 'application/pdf' }));
@@ -545,6 +573,11 @@ test('same operation retry is idempotent across reordered payload keys and retur
   assert.equal(retry.body.replayed, true);
   assertOneCashSave(db);
   assert.equal(retry.body.state.cash[0].id, first.body.state.cash[0].id);
+
+  const duplicate = await save(clerk, action, 1, crypto.randomUUID());
+  assert.equal(duplicate.status, 400);
+  assert.match(duplicate.body.error || '', /already recorded/);
+  assertOneCashSave(db);
 
   assert.equal((await save(manager, rate(), 1)).status, 200);
   const laterRetry = await save(clerk, action, 0, operationId);
@@ -891,6 +924,12 @@ test('authenticated expense approvals lock the exact version and separate record
  assert.equal((await save(clerk,{type:'expense.save',payload:{...payload,id:first.id,expectedVersion:updated.version,amount:1}},3)).status,400);
  const paid=await save(clerk,{type:'expense.pay',payload:{id:first.id,amount:10000,reference:'Payment voucher'}},3);assert.equal(paid.status,200);assert.equal(paid.body.state.expenses[0].paid,10000);
  closeDatabase(db.directory);const reopened=await read(manager);assert.equal(reopened.body.state.expenses[0].amount,60000);assert.equal(reopened.body.state.expenses[0].approvedBy,manager.id);assert.equal(reopened.body.state.expenses[0].paid,10000);assert.equal(reopened.body.revision,4);
+ const duplicate = await save(clerk,{type:'expense.pay',payload:{id:first.id,amount:10000,reference:'PAYMENT-VOUCHER'}},4);
+ assert.equal(duplicate.status,400);
+ assert.match(duplicate.body.error || '', /already recorded/);
+ const afterDuplicate = await read(manager);
+ assert.equal(afterDuplicate.body.revision,4);
+ assert.equal(afterDuplicate.body.state.expenses[0].paid,10000);
  const audit=reopened.body.state.audit.find(a=>a.action==='expense.approve');assert.ok(audit);assert.equal(audit.actorId,manager.id);assert.equal(JSON.parse(audit.detail).after.amount,60000);
 });
 

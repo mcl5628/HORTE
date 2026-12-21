@@ -15,6 +15,7 @@ import {
   requisitionExpired,
   requisitionWindow,
   requisitionsForWeek,
+  transferRoom,
 } from '@/lib/domain';
 import { addDays, hasRole, money, number, prettyDate } from '@/lib/format';
 import { ATTENDANCE_CUTOFF, casualClock } from '@/lib/casual-register';
@@ -217,8 +218,7 @@ export function PayRequisition(props: PageProps & { onTransfers?: (requestId: st
     () => open && clerk ? availableRequisitionExpenses(state, weekStart, today, clock) : [],
     [state, weekStart, today, clock, open, clerk],
   );
-  const canPrepare = clerk && open && (!lastActive || !!lastActive.directorSubmittedAt) &&
-    (!fundedDate || (fundedDate === paymentDate && expenses.length > 0));
+  const canPrepare = clerk && open && !lastActive && !fundedDate;
   const selectedRequest = requests.find((r) => r.id === chosenId) || (canPrepare ? undefined : requests.at(-1));
   const preparing = canPrepare && !selectedRequest;
   const latest = requests.at(-1);
@@ -371,7 +371,7 @@ export function PayRequisition(props: PageProps & { onTransfers?: (requestId: st
               >
                 {canPrepare && (
                   <option value="">
-                    {lastActive ? 'Prepare supplementary requisition' : 'Prepare new requisition'}
+                    Prepare new requisition
                   </option>
                 )}
                 {requests.map((r, i) => (
@@ -388,7 +388,10 @@ export function PayRequisition(props: PageProps & { onTransfers?: (requestId: st
           {selectedRequest && (
             <div key={selectedRequest.id} className="stack">
               {selectedRequest.directorSubmittedAt && !selectedRequest.cancelledAt && !selectedRequest.returnedAt && props.onTransfers &&
-                <Button variant="secondary" onClick={() => props.onTransfers?.(selectedRequest.id)}>Mobile Money &amp; acknowledgement</Button>}
+                <Button variant="secondary" onClick={() => props.onTransfers?.(selectedRequest.id)}>
+                  Mobile Money · {money(transferRoom(state, week, selectedRequest).remaining)} still to send
+                </Button>}
+              {selectedRequest.directorSubmittedAt && !selectedRequest.payrollSupplement && <Help>Expenses are fixed. Record each supplier payment in Expenses. A missed invoice can be included in a later week with an explanation.</Help>}
               <RequisitionSummary report={selectedRequest} />
               <div className="requisition-review-grid">
                 <div>
@@ -484,12 +487,12 @@ export function PayRequisition(props: PageProps & { onTransfers?: (requestId: st
           <Panel className="requisition-panel">
             <div className="section-heading">
               <div>
-                <h2>{fundedDate ? 'Additional expenses' : 'Prepare payment request'}</h2>
+                <h2>Prepare payment request</h2>
                 <p className="muted">Request on {dayLabel(today)} · Pay on {dayLabel(paymentDate)}</p>
               </div>
               <ClipboardList size={22} />
             </div>
-            {!fundedDate ? <>
+            <>
               <p>Casual wages use attendance through today and full attendance on payday. Plucking wages use final field reports from earlier working days.</p>
               <div className="form-grid">
                 <Field label="Request day green leaf (kg)" hint={dayLabel(today)}>
@@ -502,7 +505,7 @@ export function PayRequisition(props: PageProps & { onTransfers?: (requestId: st
                 </Field>
               </div>
               <p className="muted">Enter one total for all pluckers per day. Enter 0 if no leaf is expected.</p>
-            </> : <Help>The director already has the wage request for this week. Only uncovered expenses can be added.</Help>}
+            </>
             <h3>This week’s expenses · included automatically</h3>
             {current.length === 0 && <p className="muted">No uncovered approved balances this week.</p>}
             {current.map(e => (

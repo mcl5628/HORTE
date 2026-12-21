@@ -10,6 +10,7 @@ import { workDayLabel } from '@/lib/overview';
 import { TEAM_LABELS, type PageProps, type Team } from '@/lib/types';
 import { Badge, Button, PageHeading, Panel } from './ui';
 import { ReconciliationSummary } from './payroll-reconciliation';
+import { DIRECT_TRANSFER } from '@/lib/mobile-money';
 
 type Navigate = (view: string, target?: AttentionTarget) => void;
 type DashboardProps = Pick<PageProps, 'state' | 'actor' | 'weekStart' | 'setWeekStart'> & {
@@ -36,13 +37,17 @@ function WatchList({ report: r, weekStart, open }: { report: DirectorReport; wee
       label: 'Supplementary payroll request',
       detail: money(request.funding.remaining) + ' still to send · ' + number(request.payrollSupplement.plannedKg, 3)
         + ' kg planned · ' + number(request.payrollSupplement.actualKg, 3) + ' kg weighed',
-      view: 'payroll', target: { payrollTab: 'forecast', recordId: request.id },
+      view: 'payroll', target: { payrollTab: 'transfers', recordId: request.id },
     });
     if (request.funding.disputed) alerts.push({ label: 'Mobile Money discrepancy', detail: money(request.funding.disputed) + ' under review',
       view: 'payroll', target: { payrollTab: 'transfers', recordId: request.id } });
     if (request.funding.pending) alerts.push({ label: 'Awaiting manager acknowledgement', detail: money(request.funding.pending) + ' sent by Mobile Money',
       view: 'payroll', target: { payrollTab: 'transfers', recordId: request.id } });
   }
+  if (r.wageExcess) alerts.push({
+    label: 'Review additional wage funds', detail: money(r.wageExcess) + ' above the wage plan, including pending transfers',
+    view: 'payroll', target: { payrollTab: 'transfers' },
+  });
   if (r.planUncovered && !r.mobile.pending && !r.mobile.disputed) alerts.push({
     label: 'Wage funding pending', detail: money(r.planUncovered) + ' of planned wages still to cover',
     view: 'payroll', target: { payrollTab: 'cash' },
@@ -165,27 +170,30 @@ export function DirectorDashboard({ state, actor, weekStart, setWeekStart, onNav
     <div className="director-print-date">{weekLabel(weekStart)}</div>
     <div className="director-grid">
       <section className="director-funding">
-        <div className="director-head"><h2><ReceiptText size={19}/>Funding requested</h2>
+        <div className="director-head"><h2><ReceiptText size={19}/>Still to send</h2>
           <span>{requests.length ? requests.length + (requests.length === 1 ? ' request' : ' requests') : 'No submission'}</span>
         </div>
-        {requests.length > 0 && <div className="director-amount"><small>UGX</small> {currency(r.requested)}</div>}
+        {requests.length > 0 && <div className="director-amount"><small>UGX</small> {currency(r.remaining)}</div>}
         {reconciliation ? <>
           <div className="director-funding-parts">
-            <div>Wage funding<strong>{money(reconciliation.wageRequest)}</strong></div>
-            <div>Expense balances<strong>{money(reconciliation.expenses)}</strong></div>
+            <div>Wages to send<strong>{money(r.wagesToSend)}</strong></div>
+            <div>Expenses to send<strong>{money(r.expensesToSend)}</strong></div>
           </div>
           {requests.map(req => <div className="director-transfer" key={req.id}>
           <button className="director-document" onClick={() => payroll('forecast', req.id)}>
             <span><strong>{req.payrollSupplement ? 'Supplementary payroll' : req.supplementary ? 'Supplementary request' : 'Pay requisition'}</strong>
-              <small>{req.sentBy} · {stamp(req.sentAt)} EAT</small></span>
+              <small>Requested by {req.sentBy} · {stamp(req.sentAt)} EAT</small></span>
             <strong>{money(req.amount)}</strong><ArrowUpRight size={17}/>
           </button>
           <button className="director-mobile-link" onClick={() => payroll('transfers', req.id)}>
-            <span>{req.funding.disputed ? 'Review discrepancy' : req.funding.remaining ? 'Record money sent' : 'View acknowledgement'} <ArrowUpRight size={15}/></span>
-            <small>{req.funding.confirmed ? money(req.funding.confirmed) + ' received' : req.funding.pending ? 'Awaiting manager' : 'Mobile Money'}</small>
+            <span>{req.funding.disputed ? 'Review discrepancy' : req.funding.remaining ? 'Review transfer' : 'View funding'} <ArrowUpRight size={15}/></span>
+            <small>{req.funding.remaining ? money(req.funding.remaining) + ' still to send' : req.funding.pending ? 'Awaiting manager' : 'No further transfer'}</small>
           </button>
           </div>)}
         </> : <p>The manager’s requisition will appear here once submitted.</p>}
+        <button className="director-mobile-link" onClick={() => payroll('transfers', DIRECT_TRANSFER)}>
+          <span>Transfer without a requisition <ArrowUpRight size={15}/></span><small>Note required</small>
+        </button>
         <button className="director-calendar" onClick={() => open('calendar')}>
           <CalendarDays size={17}/><span>{r.dayRows.length} working {r.dayRows.length === 1 ? 'day' : 'days'}
             {r.payday ? ' · Payday ' + workDayLabel(r.payday) : r.dayRows.length ? ' · Payday unconfirmed' : ' · Estate closed'}

@@ -1,4 +1,4 @@
-import { mobileWages } from './mobile-money';
+import { DIRECT_TRANSFER, mobileWages, receivesTransfer } from './mobile-money';
 import { closure, calendarSchedule } from './work-calendar';
 import type { Actor, EstateState, Team } from './types';
 import { ATTENDANCE_CUTOFF, casualClock, currentPerson, isDailyTeam, recruitmentOpen } from './casual-register';
@@ -57,12 +57,12 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
     if (!w.transfers?.length) continue;
     const balance = mobileWages(state, w);
     for (const t of w.transfers) {
-      const target = { weekStart: w.weekStart, payrollTab: 'transfers' as const, recordId: t.requestId };
+      const target = { weekStart: w.weekStart, payrollTab: 'transfers' as const, recordId: t.requestId ?? DIRECT_TRANSFER };
       const amount = 'UGX ' + t.amount.toLocaleString('en-UG');
       if (actor.roles.includes('director')) {
         if (t.report && !t.confirmation) mobile.push({ id: 'dispute:' + t.id, title: 'Mobile Money discrepancy', detail: t.managerName + ' reported a different amount for ' + t.reference,
           target, count: 1, view: 'payroll', actionLabel: 'Review transfer', severity: 'urgent' });
-      } else if (isManager && actor.id === t.managerId && !t.confirmation) {
+      } else if (receivesTransfer(t, actor) && !t.confirmation) {
         mobile.push({ id: 'ack:' + t.id, title: t.report ? 'Mobile Money discrepancy open' : 'Confirm Mobile Money received',
           detail: t.network + ' · ' + amount + ' · ' + t.reference, target, count: 1, view: 'payroll', actionLabel: 'Review transfer', severity: 'warning' });
       } else if (isClerk && balance.available(t) > 0) {
@@ -76,11 +76,12 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
     // Read-only notification, never expose a request before manager release.
     const directorRequests: AttentionItem[] = state.weeks
       .flatMap(w => requisitionsForWeek(w).filter(r => !!r.directorSubmittedAt && !r.returnedAt && !r.cancelledAt &&
-        (r.payrollSupplement ? transferRoom(state, w, r).remaining > 0 :
-          w.weekStart === week && (!w.transfers?.length || transferRoom(state, w, r).remaining > 0)))
-        .map<AttentionItem>(r => ({ id: `director-funding:${r.id}`, title: r.payrollSupplement ? 'Supplementary payroll request · ' + money(r.total) : `Funding request submitted · ${prettyDate(r.cutoffDate || w.weekStart)}`,
-          detail: 'The manager has approved and released this funding document for director review.', view: 'payroll',
-          actionLabel: 'View requisition', count: 1, severity: 'info', target: { weekStart: w.weekStart, payrollTab: 'forecast', recordId: r.id } })));
+        (r.payrollSupplement || w.weekStart === week))
+        .map(r => ({ r, remaining: transferRoom(state, w, r).remaining }))
+        .filter(item => item.remaining > 0)
+        .map<AttentionItem>(({ r, remaining }) => ({ id: `director-funding:${r.id}`, title: r.payrollSupplement ? 'Supplementary payroll request · ' + money(remaining) : `Funding request submitted · ${prettyDate(r.cutoffDate || w.weekStart)}`,
+          detail: money(remaining) + ' still to send. Review the latest balance before transferring money.', view: 'payroll',
+          actionLabel: 'Review funding', count: 1, severity: 'info', target: { weekStart: w.weekStart, payrollTab: 'transfers', recordId: r.id } })));
     return [...mobile, ...directorRequests, ...stockItems, ...teaStockItems];
   }
   if (!isClerk && !isManager) return [];
@@ -175,13 +176,12 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
   const requests = currentWeek ? requisitionsForWeek(currentWeek) : [];
   const latestActive = requests.filter(r => !r.cancelledAt && !r.returnedAt && !requisitionExpired(r, now)).at(-1);
   const noon = instant(today, '12:00');
-  if (isClerk && !currentWeek?.final && !requests.at(-1)?.cancelledAt && requisitionWindow(week, now, currentWeek?.calendar) && (!latestActive || latestActive.directorSubmittedAt)) {
+  if (isClerk && !currentWeek?.final && !requests.at(-1)?.cancelledAt && requisitionWindow(week, now, currentWeek?.calendar) && !latestActive) {
     const payday = currentWeek?.calendar ? calendarSchedule(week, currentWeek.calendar).paymentDate! : addDays(today, 1);
-    const extra = latestActive?.paymentDate;
     const expenses = availableRequisitionExpenses(state, week, today, now);
-    if ((!extra && (eligible.length || expenses.length)) || (extra === payday && expenses.some(e => e.date >= week)))
-      add({ id: `requisition:${week}`, title: extra ? 'Additional expenses available' : `Paying on ${prettyDate(payday)}?`,
-        detail: extra ? 'Review uncovered expenses before noon.' : 'Enter both green leaf estimates and send the request to the manager in time for release before noon.',
+    if (eligible.length || expenses.length)
+      add({ id: `requisition:${week}`, title: `Paying on ${prettyDate(payday)}?`,
+        detail: 'Enter both green leaf estimates and send the request to the manager in time for release before noon.',
         view: 'payroll', actionLabel: 'Open requisition', count: 1, severity: 'info', expiresAt: noon,
         target: { weekStart: week, payrollTab: 'forecast' } });
   }
@@ -208,7 +208,7 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
     }
     const supplement = currentWeek && payrollSupplement(state, currentWeek);
     if (supplement?.amount) add({
-      id: 'payroll-supplement:' + week, title: 'Additional wage funding needed', severity: 'warning', count: 1,
+      id: 'payroll-supplement:' + week, title: 'Additional plucking funds needed', severity: 'warning', count: 1,
       detail: money(supplement.amount) + ' above existing wage funding. Review and send to the director.',
       actionLabel: 'Review shortfall', view: 'payroll', target: { weekStart: week, payrollTab: 'reconciliation' },
     });
@@ -221,15 +221,25 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
   return items.sort((a, b) => priority[a.severity] - priority[b.severity] || (a.dueAt || 'z').localeCompare(b.dueAt || 'z') || a.id.localeCompare(b.id));
 }
 
-/** Earlier approved payroll is a real liability, not a draft or current-week wage. */
+/** Renew the clerk's unread supplier reminder each Monday until settlement. */
 export function buildApprovedBalances(state: EstateState, actor: Actor, now = new Date()): AttentionItem[] {
   if (!actor.roles.some(role => role === 'clerk' || role === 'manager')) return [];
   const week = mondayOf(casualClock(now).today);
-  return state.weeks.filter(payrollWeek => payrollWeek.weekStart < week && !!payrollWeek.final).flatMap(payrollWeek => {
+  const suppliers: AttentionItem[] = actor.roles.includes('clerk') ? state.expenses
+    .filter(e => e.approvedAt && e.date < week && e.amount > e.paid)
+    .sort((a,b) => a.date.localeCompare(b.date))
+    .map(e => ({
+      id: `supplier-payment:${e.id}:${week}`, title: 'Outstanding supplier payment · ' + e.supplier,
+      detail: `${prettyDate(e.date)} · ${e.reference || e.description} · ${money(e.amount - e.paid)}. Check the payment record before paying. If already paid, enter the actual payment date and reference.`,
+      view: 'expenses', actionLabel: 'Review supplier payment', count: 1, severity: 'warning',
+      target: { weekStart: mondayOf(e.date), date: e.date, recordId: e.id },
+    })) : [];
+  const wages = state.weeks.filter(payrollWeek => payrollWeek.weekStart < week && !!payrollWeek.final).flatMap(payrollWeek => {
     const unpaid = paymentRegister(state, payrollWeek.weekStart).filter(worker => worker.status === 'unpaid' || worker.status === 'part_paid');
     if (!unpaid.length) return [];
     return [{ id: `approved-payments:${payrollWeek.weekStart}`, title: `${plural(unpaid.length, 'worker')} with an approved unpaid balance`, detail: `Week of ${prettyDate(payrollWeek.weekStart)}. These approved wages remain owed in their original payroll week and are separate from this week's work.`, view: 'payroll' as const, actionLabel: 'Review original weekly payments', count: unpaid.length, severity: 'info' as const, target: { weekStart: payrollWeek.weekStart, payrollTab: 'payments' as const } }];
   }).sort((a, b) => a.target.weekStart.localeCompare(b.target.weekStart));
+  return [...suppliers, ...wages];
 }
 
 /** Human-readable remaining time. Negative values explicitly identify a passed deadline. */

@@ -5,7 +5,7 @@ import { supplementFigures } from '@/lib/requisition-summary';
 export function SupplementSummary({ basis }: { basis: PayrollSupplement }) {
   const { leaf, rows } = supplementFigures(basis);
   return <div className="req-summary">
-    <div className="req-heading"><h3>Supplementary payroll requisition</h3><p>Wages only</p></div>
+    <div className="req-heading"><h3>Supplementary payroll requisition</h3><p>Plucking wages</p></div>
     <p className="muted" style={{ overflowWrap: 'anywhere' }}>Original requisition {basis.originalId}</p>
     <p><strong>Green leaf</strong> · {leaf}</p>
     <div className="req-funding">

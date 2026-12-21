@@ -7,7 +7,7 @@ import { reconcilePayroll } from '../lib/payroll-reconciliation';
 import { mobileWages, requestTransfers, transferStatus } from '../lib/mobile-money';
 import { directorDashboard } from '../lib/director-dashboard';
 import { dailyAttendance } from '../lib/daily-attendance';
-import { buildAttention } from '../lib/attention';
+import { buildApprovedBalances, buildAttention } from '../lib/attention';
 import { buildAnalytics } from '../lib/analytics';
 import { overviewFunding, overviewLeaf } from '../lib/overview';
 import { calculateDailyFood } from '../lib/food-calculator';
@@ -245,6 +245,123 @@ test('disputed or missing amounts are held until review, preserving the original
 });
 
 const director: Actor = { id: 'd', name: 'Director', email: 'd@test', roles: ['director'] };
+
+const remaining = (s: EstateState) => transferRoom(s, s.weeks[0], s.weeks[0].requisition!);
+const payTransport = (s: EstateState, amount: number, reference: string) =>
+  act(s, 'expense.pay', { id: 'transport', amount, date: weekStart, reference }, clerk, weekStart, '12:40');
+const cashReceipt = (s: EstateState, amount: number, reference: string) =>
+  act(s, 'cash.save', { type: 'receipt', date: weekStart, managerId: 'staff-manager', amount, reference, separateReceipt: true }, clerk, weekStart, '12:10');
+
+test('the full released amount is transferable after lower payroll and the difference stays in wages', () => {
+  const initial = fundedWeek();
+  const final = approve(initial, 10, 20);
+  const req = final.weeks[0].requisition!;
+  const report = directorDashboard(final, director, weekStart, at(payday, '16:01'))!;
+  assert.deepEqual(req, initial.weeks[0].requisition);
+  assert.deepEqual([report.requested, report.remaining, report.wagesToSend, report.expensesToSend], [24000,24000,19000,5000]);
+  const fund = (amount: number, wages: number) => act(final, 'transfer.send', { requestId: req.id,
+    amount, wages, network: 'MTN', phone: '0777777777', reference: 'FIN-1', sentAt: payday+'T16:01' }, director, payday, '16:02');
+  assert.throws(() => fund(24001, 19000), /unfunded/);
+  assert.throws(() => fund(24000, 20000), /wage and expense/);
+  assert.equal(remaining(fund(24000, 19000)).remaining, 0);
+  const over = approve(respond(send(initial), 24000), 10, 20);
+  assert.equal(remaining(over).weekWageExcess, 0);
+  assert.equal(over.weeks[0].final!.total, 14000);
+  assert.equal(payrollSupplement(over, over.weeks[0])!.amount, 0);
+});
+
+test('fixed supplier amounts are separate from full payment confirmations and wage advances', () => {
+  const s = cashReceipt(fundedWeek(), 19000, 'HO-1');
+  assert.throws(() => send(s), /unfunded/);
+  assert.equal(remaining(s).wageRoom, 0);
+  assert.equal(remaining(s).expenseRoom, 5000);
+  assert.throws(() => payTransport(s, 3000, 'P1'), /full outstanding/);
+  const paid = payTransport(s, 5000, 'P1');
+  assert.equal(remaining(paid).expenseRoom, 5000);
+  assert.throws(() => payTransport(paid, 5000, 'P2'), /exceeds/);
+  const partial = send(fundedWeek(), {amount:10000, wages:8000, note:'First instalment'});
+  const late = cashReceipt(partial, 3000, 'Late');
+  assert.equal(remaining(late).wageRoom, 8000);
+  assert.equal(remaining(respond(late, 0, 'Waiting for payment')).wageRoom, 8000);
+  assert.equal(remaining(late).expenseRoom, 3000);
+  assert.equal(remaining(payTransport(late, 5000, 'P-1')).expenseRoom, 3000);
+});
+
+test('previous supplier payments renew weekly and a late entry keeps both dates', () => {
+  const funded = respond(send(fundedWeek()), 24000);
+  const next = '2026-12-21', later = '2026-12-28';
+  const alerts = (s: EstateState, date: string, actor = clerk) =>
+    buildApprovedBalances(s, actor, at(date)).filter(item => item.view === 'expenses');
+  assert.equal(alerts(funded, payday).length, 0);
+  assert.equal(alerts(funded, next, director).length, 0);
+  const item = alerts(funded, next)[0];
+  assert.equal(item.target?.recordId, 'transport');
+  assert.equal(item.target?.weekStart, weekStart);
+  assert.notEqual(item.id, alerts(funded, later)[0].id);
+  const paid = act(funded, 'expense.pay', {id:'transport',reference:'Voucher 10',date:payday,amount:5000},clerk,later);
+  assert.equal(alerts(paid, later).length, 0);
+  assert.equal(paid.expenses[0].date, weekStart);
+  const event = paid.audit.at(-1)!;
+  assert.equal(JSON.parse(event.detail).context.date, payday);
+  assert.equal(event.at, at(later).toISOString());
+  assert.equal(remaining(paid).remaining, 0);
+  assert.deepEqual(paid.weeks[0].requisition, funded.weeks[0].requisition);
+});
+
+test('separate submissions cannot duplicate manual cash references', () => {
+  const s = cashReceipt(fundedWeek(), 10000, 'CASH-001');
+  assert.throws(() => cashReceipt(s, 10000, 'cash 001'), /already recorded/);
+  assert.equal(cashReceipt(s, 10000, 'CASH-002').cash.length, 2);
+});
+
+test('direct funding requires a note and assigned manager, reserves wages and never creates a request', () => {
+  const initial = mark(roster(),weekStart);
+  initial.members.push({active:true, roles:['manager'], email:manager.email, name:manager.name});
+  const post = (s:EstateState, changes:Record<string,unknown>={}, actor=director) => act(s,'transfer.send',{
+    direct:true, managerEmail:manager.email, amount:8000, wages:3000, network:'MTN',phone:'0777777777',
+    note:'Advance for transport and wages',reference:'DIRECT-1',sentAt:weekStart+'T07:00',...changes},actor,weekStart,'07:01');
+  assert.throws(()=>post(initial,{note:'  '}),/note/);
+  assert.throws(()=>post(initial,{managerEmail:clerk.email}),/active receiving/);
+  assert.throws(()=>post(initial,{},clerk),/role/);
+  assert.throws(()=>post(initial,{requestId:'other'}),/either/);
+  const sent=post(initial);
+  assert.equal(sent.weeks[0].requisition,undefined);
+  assert.throws(()=>post(sent),/already recorded/);
+  assert.equal(buildAttention(sent,manager,at()).find(a=>a.id.startsWith('ack:'))?.target?.recordId,'direct');
+  assert.throws(()=>respond(sent,8000,undefined,{...manager,id:'other',email:'other@test'}),/receiving manager/);
+  const received=act(sent,'transfer.acknowledge',{transferId:transfer(sent).id,amount:8000},manager,weekStart,'07:02');
+  assert.equal(mobileWages(received,received.weeks[0]).balance,3000);
+  const req=release(received);
+  assert.equal(req.weeks[0].requisition!.wageRequest,16000);
+  assert.equal(remaining(req).wageRoom,16000);
+  const disputed=respond(sent,7000,'Short by 1000');
+  assert.equal(transfer(accept(disputed,3000)).confirmation?.amount,7000);
+});
+
+test('only the additional plucker wages can generate a top-up', () => {
+  const s=approve(mark(release(mark(roster(),weekStart)),payday),10,20);
+  const final=s.weeks[0].final!;
+  const casual=final.rows.find(row=>row.team==='coffee')!;
+  casual.gross+=5000;
+  final.total+=5000;
+  assert.equal(payrollSupplement(s,s.weeks[0])!.amount,0);
+  assert.throws(()=>supplementRequest(s,5000),/no additional/);
+  final.rows.find(row=>row.team==='tea_pluckers')!.gross+=3000;
+  final.total+=3000;
+  assert.equal(payrollSupplement(s,s.weeks[0])!.amount,3000);
+});
+
+test('a late cash receipt reduces a supplement before the original balance, once across the week', () => {
+  const original = approve(mark(fundedWeek(), payday), 10, 30);
+  const sent = supplementRequest(original, 3000);
+  const late = act(sent,'cash.save',{ type:'receipt', date:payday, managerId:'staff-manager', amount:5000,
+    reference:'LATE-CASH' },clerk,payday,'17:10');
+  const report = directorDashboard(late, director, weekStart, at(payday,'17:11'))!;
+  assert.deepEqual(report.requests.map(r => r.funding.wageRoom), [0, 17000]);
+  assert.equal(report.remaining, 22000);
+  assert.equal(payrollSupplement(late, late.weeks[0])!.outstanding, 17000);
+});
+
 test('director counts weekly recruits by sector once regardless of attendance, excluding staff and other weeks', () => {
   const s = mark(mark(roster(), weekStart), payday);
   const next = '2026-12-21';
@@ -402,11 +519,16 @@ test('wage comparison excludes expenses and existing cash deductions, tracks fin
   assert.equal(paid.cashBalance, 4000);
   assert.equal(paid.variance, -5000);
 });
-test('extra expenses, historical requests, cancellation and final payroll above or equal to plan', () => {
+test('historical expense-only requests still reconcile after same-week additions are closed', () => {
   let s = release(mark(roster(), weekStart));
   s.expenses.push({ id: 'extra', date: weekStart, crop: 'tea', category: 'fuel', asset: 'Tractor', supplier: 'Vendor',
     description: 'Fuel', reference: 'X', amount: 3000, paid: 0, approvedAt: at().toISOString(), approvedBy: 'm' });
-  s = release(s);
+  assert.throws(() => release(s), /already has a funding request/);
+  const original = s.weeks[0].requisition!;
+  s.weeks[0].requisitions = [original];
+  s.weeks[0].requisition = { ...original, id:'legacy-extra', kind:'supplementary', wageLines:[], days:[],
+    casualEstimates:[], leafEstimates:[], actualLeaf:0, actualCasual:0, estimatedLeaf:0, estimatedCasual:0,
+    expenses:[{expense:s.expenses[0], requested:3000}], expenseTotal:3000, wages:0, wageRequest:0, total:3000 };
   s = mark(s, payday);
   const over = reconcilePayroll(approve(s, 10, 22), weekStart)!;
   assert.equal(over.variance, 600);

@@ -35,6 +35,8 @@ export function directorDashboard(state: EstateState, actor: Actor, start: strin
       sentAt: r.directorSubmittedAt!, sentBy: r.directorSubmittedByName || r.approvedByName || 'Manager',
     }));
   const mobile = { ...transferTotals(week.transfers), balance: mobileWages(state, week).balance };
+  const wagesToSend = requests.reduce((total, r) => total + r.funding.wageRoom, 0);
+  const expensesToSend = requests.reduce((total, r) => total + r.funding.expenseRoom, 0);
   const schedule = week.calendar && calendarSchedule(start, week.calendar);
   const payday = week.final?.paymentDate ?? requests.find(r => r.paymentDate)?.paymentDate ?? schedule?.paymentDate;
   const lastWorkDay = payrollEndDate(state, week);
@@ -53,6 +55,8 @@ export function directorDashboard(state: EstateState, actor: Actor, start: strin
   const stock = start === current ? buildAttention(state, actor, now).filter(item => item.view === 'foods' || item.view === 'inputs') : [];
   return {
     mobile, weekStart: start, today, current, requests, requested: requests.reduce((sum, request) => sum + request.amount, 0),
+    wagesToSend, expensesToSend, remaining: wagesToSend + expensesToSend,
+    wageExcess: requests[0]?.funding.weekWageExcess ?? 0,
     payday, schedule, cash, reconciliation, wages, approved: !!week.final, earlier, stock,
     payrollDue: !week.final && !!payroll.length && lastWorkDay <= today,
     // Cash present before the request already reduced the requested amount.

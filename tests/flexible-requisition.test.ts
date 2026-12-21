@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { addDays } from '../lib/format';
 import { applyAction, emptyState, getWeek, previewRequisition, requisitionsForWeek, requisitionWindow, availableRequisitionExpenses } from '../lib/domain';
 import { summarizeRequisition } from '../lib/requisition-summary';
 import { requisitionPdf } from '../lib/requisition-pdf';
@@ -176,29 +177,22 @@ test('previous-week expenses need a reason and are frozen into the request',()=>
  assert.equal(visibleState(s,director).weeks.find(w=>w.weekStart===MON)?.requisition?.id,r.id);
  assert.throws(()=>act(s,'requisition.sendDirector',{weekStart:MON,id:r.id},WED,'10:06',manager),/already been submitted/);
 });
-test('a supplementary expense cannot duplicate wages, estimates or previously funded balances',()=>{
+test('a missed expense waits for a later week and a claimed invoice never appears again',()=>{
  let s=fixture();s.expenses=[expense('prev',PRIOR,40000,10000)];
  s=act(s,'requisition.submit',{...plan,expenseIds:['prev'],reasons:{prev:'Supplier sent the invoice after funding finished.'}});
  const original=structuredClone(getWeek(s,MON).requisition!);
  s=act(s,'requisition.approve',{weekStart:MON,id:original.id},WED,'09:30',manager);
  s=act(s,'requisition.sendDirector',{weekStart:MON,id:original.id},WED,'09:40',manager);
  s.expenses.push(expense('new',WED,5000));
- assert.throws(()=>act(s,'requisition.submit',{...plan,expenseIds:['prev'],reasons:{prev:'Repeat the request deliberately'}}),/no longer eligible/);
- s=act(s,'requisition.submit',plan,WED,'10:00');
- const all=requisitionsForWeek(getWeek(s,MON));assert.equal(all.length,2);
- assert.equal(all[0].id,original.id);assert.equal(all[1].kind,'supplementary');
- assert.equal(all[0].wages,original.wages);assert.equal(all[0].expenseTotal,original.expenseTotal);
- assert.equal(all[1].wages,0);assert.equal(all[1].total,5000);
- assert.deepEqual(all[1].wageLines,[]);assert.deepEqual(all[1].leafEstimates,[]);
- assert.equal(visibleState(s,director).weeks[0].requisition?.id,original.id);
- s=act(s,'requisition.approve',{weekStart:MON,id:all[1].id},WED,'10:30',manager);
- s=act(s,'requisition.sendDirector',{weekStart:MON,id:all[1].id},WED,'10:35',manager);
- assert.equal(requisitionsForWeek(visibleState(s,director).weeks[0]).length,2);
- const overview = overviewFunding(visibleState(s,director), director, MON, instant(WED,'11:00'))!;
- assert.equal(overview.amounts?.total,original.total+5000);
- assert.equal(overview.amounts?.expenses,35000);
- assert.equal(overview.amounts?.leaf.length,2);
- assert.deepEqual(availableRequisitionExpenses(s,MON,WED,instant(WED)),[]);
+ assert.throws(()=>act(s,'requisition.submit',plan,WED,'10:00'),/later week/);
+ assert.equal(requisitionsForWeek(getWeek(s,MON)).length,1);
+ const next=addDays(MON,7);
+ assert.deepEqual(availableRequisitionExpenses(s,next,next,instant(next)).map(e=>e.id),['new']);
+ const nextPlan={weekStart:next,paymentDate:addDays(next,1),expenseIds:['new'],requestLeafKg:0,paymentLeafKg:0};
+ assert.throws(()=>act(s,'requisition.submit',nextPlan,next,'09:00'),/Explain why/);
+ const later=act(s,'requisition.submit',{...nextPlan,reasons:{new:'Missed in the field expense book last week.'}},next,'09:00');
+ assert.equal(getWeek(later,next).requisition!.expenseTotal,5000);
+ assert.equal(getWeek(later,MON).requisition!.expenseTotal,30000);
 });
 test('manager return retains audit and permits corrected replacement; director never sees returned',()=>{
  let s=fixture();s=act(s,'requisition.submit',{...plan,expenseIds:[],reasons:{}},WED);

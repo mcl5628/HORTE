@@ -97,7 +97,7 @@ export function PayrollReconciliation({ report, weekStart, open, send, busy }: {
     </Panel>
     {report.supplement && report.supplement.amount > 0 && <Panel className="panel-pad stack">
       <SupplementSummary basis={report.supplement}/>
-      <Help>Existing requests and pending transfers already reserve their wage amounts. Only the manager can send the remaining shortfall to the director.</Help>
+      <Help>Only additional plucking wages qualify. Casual wage savings and available wage funds reduce the amount. The original expenses stay fixed.</Help>
       {send && <div><Button disabled={busy} onClick={send}>Send supplementary request to director</Button></div>}
     </Panel>}
     {!!report.supplement?.previouslyRequested && <Panel className="panel-pad stack">

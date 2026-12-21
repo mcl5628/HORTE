@@ -1,4 +1,15 @@
-import type { EstateState, MobileTransfer, PayRequisition, PayrollWeek } from './types';
+import type { Actor, EstateState, MobileTransfer, PayRequisition, PayrollWeek } from './types';
+
+export const DIRECT_TRANSFER = 'direct';
+
+export function receivingManagers(state: EstateState) {
+  return state.members.filter(m => m.active && m.roles.includes('manager') && !m.roles.includes('director'));
+}
+
+export function receivesTransfer(t: MobileTransfer, actor: Actor) {
+  return actor.roles.includes('manager') && actor.id !== t.sentBy &&
+    (t.managerId === actor.id || (!!t.managerEmail && t.managerId === t.managerEmail && t.managerEmail === actor.email.toLowerCase()));
+}
 
 export function transferStatus(t: MobileTransfer) {
   if (t.confirmation) return t.confirmation.amount ? 'Confirmed' : 'Not received';

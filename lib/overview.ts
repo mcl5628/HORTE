@@ -45,19 +45,19 @@ export function overviewFunding(state: EstateState, actor: Actor, weekStart: str
   const waiting = latest && !latest.directorSubmittedAt && !latest.cancelledAt && !latest.returnedAt && !expired
     ? latest : undefined;
   const sentDate = released.find(r => r.paymentDate)?.paymentDate;
-  const open = !week.final && requisitionWindow(weekStart, now, week.calendar) && (!sentDate || sentDate === payday);
+  const open = !week.final && !released.length && requisitionWindow(weekStart, now, week.calendar);
   const expenses = open && !director ? availableRequisitionExpenses(state, weekStart, today, now) : [];
   const automatic = expenses.filter(e => e.date >= weekStart);
   const pending = open && !director ? state.expenses.filter(e =>
     e.date >= weekStart && e.date <= today && !e.approvedAt && e.amount > e.paid) : [];
-  const canPrepare = clerk && open && !waiting && (!sentDate || automatic.length > 0);
+  const canPrepare = clerk && open && !waiting;
   const payDate = waiting?.paymentDate ?? sentDate;
   const reviewing = manager && waiting && waiting.submittedBy !== actor.id;
   const focused = waiting ?? released.at(-1);
   const amounts = waiting ? [waiting] : released;
   const requestId = canPrepare ? undefined : focused?.id ?? latest?.id;
   const action = reviewing ? (waiting.approvedAt ? 'Review and send' : 'Review request')
-    : canPrepare ? (sentDate ? 'Add expenses' : 'Prepare request')
+    : canPrepare ? 'Prepare request'
     : requestId ? 'View requisition' : undefined;
 
   let status = 'No request';
@@ -71,7 +71,6 @@ export function overviewFunding(state: EstateState, actor: Actor, weekStart: str
     status = 'Sent to director';
     detail = payDate ? `Payment on ${workDayLabel(payDate)}.` : 'Funding submitted for this week.';
     if (released.length > 1) detail += ` Totals include all ${released.length} submitted requests.`;
-    if (canPrepare) detail += ' Additional approved expenses are available.';
   } else if (director) {
     status = 'No submission';
     detail = 'Requests appear here when the manager sends them to you.';

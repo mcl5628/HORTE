@@ -350,6 +350,17 @@ test('unallocated weighing correction is audited and cannot touch approved work'
   assert.match(audit.context.reason, /duplicate book/);
 });
 
+test('a duplicate supplier invoice cannot obtain a fresh funding claim under another ID', () => {
+  const invoice = { date: START, crop: 'shared', category: 'fuel', asset: 'Tractor', supplier: 'Fuel shop',
+    description: 'Fuel purchase', amount: 100_000, reference: 'Invoice F-20' };
+  const s = act(base(), 'expense.save', invoice);
+  assert.throws(() => act(s, 'expense.save', { ...invoice, reference: 'INVOICE F20', supplier: 'Fuel SHOP' }), /already exists/);
+  const edited = act(s, 'expense.save', { ...invoice, id: s.expenses[0].id, expectedVersion: s.expenses[0].version });
+  assert.equal(edited.expenses.length, 1);
+  assert.equal(act(s, 'expense.save', { ...invoice, supplier: 'Other shop' }).expenses.length, 2);
+  assert.equal(act(s, 'expense.save', { ...invoice, reference: 'Invoice F-21' }).expenses.length, 2);
+});
+
 test('expense settlements cannot fabricate paid amounts, overpay or overwrite invoice reference', () => {
   let state = act(base(), 'expense.save', { date: START, crop: 'shared', category: 'fuel', asset: 'Tractor', supplier: 'Fuel shop', description: 'Fuel purchase', amount: 100_000, reference: 'Invoice F-20' });
   const expense = state.expenses[0];
@@ -917,7 +928,7 @@ test('earlier expenses are not silently approved and frozen requisition snapshot
  assert.throws(()=>rosterAction(s,'requisition.approve',approval,f,'09:01',manager),/Approve each selected expense/);
  s=rosterAction(s,'expense.approve',{id:legacy.id,expectedVersion:null},f,'09:02',manager);
  assert.equal(s.expenses[0].paid,10000);assert.equal(s.expenses[0].amount,50000);assert.equal(s.expenses[0].recordedBy,undefined);assert.equal(s.weeks[0].requisition!.expenses[0].expense.approvedAt,undefined);
- assert.equal(availableRequisitionExpenses(s,addDays(ROSTER_WEEK,7)).length,0);
+ assert.equal(availableRequisitionExpenses(s,addDays(ROSTER_WEEK,7),undefined,localInstant(f,'09:02')).length,0);
  s=rosterAction(s,'requisition.approve',approval,f,'09:03',manager);assert.equal(s.weeks[0].requisition!.approvedBy,manager.id);
 });
 

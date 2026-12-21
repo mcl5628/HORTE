@@ -65,7 +65,7 @@ export type CalendarDay = 'work' | 'holiday' | 'closed';
 /** Monday through Saturday in order. Sunday is always off duty. */
 export interface WorkCalendar { days: CalendarDay[]; }
 export interface MobileTransfer {
-  id: string; requestId: string; network: 'MTN' | 'Airtel'; phone: string; reference: string;
+  id: string; requestId?: string; managerEmail?: string; network: 'MTN' | 'Airtel'; phone: string; reference: string;
   sentAt: string; recordedAt: string; sentBy: string; sentByName: string; managerId: string; managerName: string;
   amount: number; wages: number; note?: string; attachmentId?: string;
   report?: { amount: number; note: string; at: string; by: string; name: string };
@@ -76,7 +76,8 @@ export interface PayrollWeek { weekStart: string; transfers?: MobileTransfer[]; 
 export interface CashMovement { id: string; transferId?: string; weekStart: string; type: 'receipt' | 'return'; date: string; amount: number; managerId: string; reference: string; recordedBy: string; }
 export interface WagePayment { id: string; weekStart: string; workerId: string; date: string; amount: number; managerId: string; acknowledgement: string; recordedBy: string; }
 export interface CashCount { id: string; weekStart: string; date: string; amount: number; expected: number; difference: number; managerId: string; notes: string; recordedBy: string; }
-export interface Expense { id: string; date: string; crop: Crop | 'shared'; category: 'fuel' | 'transport' | 'mowing' | 'inputs' | 'maintenance' | 'other'; asset: string; supplier: string; description: string; amount: number; paid: number; reference: string; deliveryId?: string; attachmentId?: string; recordedAt?: string; recordedBy?: string; recordedByName?: string; updatedAt?: string; updatedBy?: string; updatedByName?: string; version?: string; approvedAt?: string; approvedBy?: string; approvedByName?: string; }
+export interface Expense { id: string; date: string; crop: Crop | 'shared'; category: 'fuel' | 'transport' | 'mowing' | 'inputs' | 'maintenance' | 'other'; asset: string; supplier: string; description: string; amount: number; paid: number; reference: string; deliveryId?: string; attachmentId?: string; recordedAt?: string; recordedBy?: string; recordedByName?: string; updatedAt?: string; updatedBy?: string; updatedByName?: string; version?: string; approvedAt?: string; approvedBy?: string; approvedByName?: string;
+}
 export type FoodItem = 'beans' | 'posho' | 'salt';
 export type FoodEntryKind = 'opening' | 'restock' | 'usage';
 export type FoodEntryStatus = 'pending' | 'approved' | 'returned' | 'cancelled';

@@ -1,5 +1,5 @@
 import { calendarConflict, calendarSchedule, closure, nextWorkDate } from './work-calendar';
-import { mobileWages, requestTransfers, transactionKey, transferReferenceUsed } from './mobile-money';
+import { mobileWages, receivesTransfer, receivingManagers, requestTransfers, transactionKey, transferReferenceUsed, transferTotals } from './mobile-money';
 import type { MobileTransfer, CalendarDay, WorkCalendar } from './types';
 import { isActiveManager, staffRoleValue } from './staff';
 import { newId } from './id';
@@ -415,26 +415,42 @@ export function requisitionById(week: PayrollWeek, id: string) {
   return requisitionsForWeek(week).find(r=>r.id===id);
 }
 function activeRequest(r: PayRequisition) {return !r.cancelledAt && !r.returnedAt;}
+
+// Compare the whole week's commitments once. Withdrawals move money between
+// wallet and cash, and payouts reduce cash and the liability together.
+function wageFunding(state: EstateState, week: PayrollWeek) {
+  const requests = requisitionsForWeek(week).filter(r => activeRequest(r) && r.directorSubmittedAt);
+  const plans = requests.filter(r => !r.payrollSupplement);
+  const planned = sumMoney(plans.map(r => r.wages));
+  const cash = cashTotals(state, week.weekStart);
+  const mobile = mobileWages(state, week).balance;
+  const rooms = requests.map(request => ({ request, ...requestTransfers(week, request) }));
+  const transfers = transferTotals(week.transfers);
+  const pending = transfers.committedWages - transfers.wages;
+  // A smaller final payroll creates a wage balance. It does not reduce the
+  // director's original commitment. Independent wage advances still count.
+  const need = sumMoney([Math.max(week.final?.total ?? 0, planned), -cash.paid, -cash.expected, -mobile, -pending]);
+  const open = sumMoney(rooms.map(t => t.wageRoom));
+  const outstanding = Math.min(open, Math.max(0, need));
+  return { plans, planned, cash, mobile, pending, rooms, outstanding, covered: open - outstanding,
+    excess: Math.max(0, -need), gap: Math.max(0, need - outstanding) };
+}
+
 /** The original wage plan remains the baseline even after extra funding is released. */
 export function payrollSupplement(state: EstateState, week: PayrollWeek): PayrollSupplement | null {
   const final = week.final;
   if (!final) return null;
-  const requests = requisitionsForWeek(week).filter(r => activeRequest(r) && r.directorSubmittedAt);
-  const original = requests.find(r => r.paymentDate && r.approvedAt && !r.payrollSupplement);
+  const { plans, planned, cash, mobile, pending, rooms, outstanding, gap } = wageFunding(state, week);
+  const original = plans.find(r => r.paymentDate && r.approvedAt);
   if (!original) return null;
-  const plans = requests.filter(r => !r.payrollSupplement);
-  const planned = sumMoney(plans.map(r => r.wages));
-  const previouslyRequested = sumMoney(requests.filter(r => r.payrollSupplement).map(r => r.wageRequest));
-  const cash = cashTotals(state, week.weekStart);
-  const mobile = mobileWages(state, week).balance;
-  // A pending or disputed transfer still reserves its wage portion. Any unsent
-  // balance can be funded against its existing request, including instalments.
-  const rooms = requests.map(r => requestTransfers(week, r));
-  const pending = sumMoney(rooms.map(t => t.committedWages - t.wages));
-  const outstanding = sumMoney(rooms.map(t => t.wageRoom));
-  const gap = sumMoney([final.total, -cash.paid, -cash.expected, -mobile, -pending, -outstanding]);
-  const amount = Math.max(0, Math.min(gap, final.total - planned - previouslyRequested));
+  const previouslyRequested = sumMoney(rooms.filter(r => r.request.payrollSupplement).map(r => r.request.wageRequest));
   const pluckers = final.rows.filter(row => row.team === 'tea_pluckers');
+  const plannedLeaf = sumMoney(plans.flatMap(r => [r.actualLeaf, r.estimatedLeaf]));
+  const actualLeaf = sumMoney(pluckers.map(row => row.gross));
+  // Casual savings offset plucking costs. An increase in casual earnings
+  // never creates or enlarges a supplementary request.
+  const eligible = Math.min(actualLeaf - plannedLeaf, final.total - planned);
+  const amount = Math.max(0, Math.min(gap, eligible - previouslyRequested));
   const plannedKg = plans.flatMap(r => [
     ...(r.wageLines ?? []).filter(l => l.team === 'tea_pluckers').map(l => l.quantity),
     ...r.leafEstimates.map(e => e.kg),
@@ -443,29 +459,53 @@ export function payrollSupplement(state: EstateState, week: PayrollWeek): Payrol
     originalId: original.id, payrollId: final.id, planned, approved: final.total,
     plannedKg: quantity(plannedKg.reduce((n, kg) => n + scaled(kg), 0n)),
     actualKg: quantity(pluckers.reduce((n, row) => n + scaled(row.quantity), 0n)),
-    plannedLeaf: sumMoney(plans.flatMap(r => [r.actualLeaf, r.estimatedLeaf])),
-    actualLeaf: sumMoney(pluckers.map(row => row.gross)),
+    plannedLeaf, actualLeaf,
     paid: cash.paid, cash: cash.expected, mobile, pending, outstanding, previouslyRequested, amount,
   };
 }
 
-/** Separate cash may arrive after a request. Never send that portion again. */
+export function releasedExpenseRequest(state: EstateState, expenseId: string) {
+  return allRequisitions(state).find(r => activeRequest(r) && r.directorSubmittedAt &&
+    r.expenses.some(item => item.expense.id === expenseId));
+}
+
+function supplierReferenceUsed(state: EstateState, expenseId: string, key: string) {
+  return state.audit.some(event => {
+    if (event.action !== 'expense.pay') return false;
+    // Existing payments, including those made before this check was added,
+    // keep their reference in the audit context rather than on the invoice.
+    try {
+      const detail = JSON.parse(event.detail);
+      return detail?.after?.id === expenseId && typeof detail.context?.reference === 'string' &&
+        transactionKey(detail.context.reference) === key;
+    } catch { return false; } // Earlier free-text history has no structured reference.
+  });
+}
+
+/** Limit fresh transfers without changing the manager's original document. */
 export function transferRoom(state: EstateState, week: PayrollWeek, request: PayRequisition) {
   const room = requestTransfers(week, request);
-  if (!request.payrollSupplement || !room.remaining) return { ...room, covered: 0 };
-  const basis = payrollSupplement(state, week);
-  const excess = basis && basis.payrollId === request.payrollSupplement.payrollId
-    ? basis.cash + basis.paid + basis.mobile + basis.pending + basis.outstanding - basis.approved
-    : room.remaining;
-  // Allocate later cash once, starting with the oldest open supplement.
-  let unallocated = Math.max(0, excess);
-  for (const earlier of requisitionsForWeek(week)) {
-    if (!unallocated || earlier.id === request.id) break;
-    if (earlier.payrollSupplement && activeRequest(earlier) && earlier.directorSubmittedAt)
-      unallocated = Math.max(0, unallocated - requestTransfers(week, earlier).wageRoom);
+  const funding = wageFunding(state, week);
+  // Reduce supplements first, oldest first within each group. Never deduct
+  // the same receipt from both a supplement and the original request.
+  let covered = funding.covered;
+  let wageRoom = 0;
+  const ordered = [...funding.rooms.filter(r => r.request.payrollSupplement),
+    ...funding.rooms.filter(r => !r.request.payrollSupplement)];
+  for (const entry of ordered) {
+    if (entry.request.id === request.id) {
+      if (!request.payrollSupplement || request.payrollSupplement.payrollId === week.final?.id)
+        wageRoom = Math.max(0, entry.wageRoom - covered);
+      break;
+    }
+    covered = Math.max(0, covered - entry.wageRoom);
   }
-  const covered = Math.min(room.remaining, unallocated);
-  return { ...room, covered, remaining: room.remaining - covered, wageRoom: room.wageRoom - covered };
+  // The frozen expense allocation is funded once. Marking a supplier paid
+  // is evidence of settlement, not a revision to the funding document.
+  const expenseRoom = room.expenseRoom;
+  const remaining = wageRoom + expenseRoom;
+  return { ...room, wageRoom, expenseRoom, remaining, covered: room.remaining - remaining,
+    wageReduction: room.wageRoom - wageRoom, weekWageExcess: funding.excess };
 }
 
 export function calendarLock(state: EstateState, week: PayrollWeek, now = new Date()) {
@@ -628,8 +668,8 @@ export function previewRequisition(state:EstateState,start:string,cutoffDate:str
   }
   const earlier = requisitionsForWeek(week).filter(r => r.id !== excludeId && activeRequest(r) && !requisitionExpired(r, now));
   const fundedPlan = earlier.find(r => r.paymentDate);
-  if (fundedPlan && fundedPlan.paymentDate !== plan?.paymentDate)
-    issues.push('The director already has a funding request for this payroll week.');
+  if (fundedPlan)
+    issues.push('The director already has a funding request for this payroll week. Include missed expenses in a later week with an explanation.');
   if(earlier.some(r=>!r.directorSubmittedAt))issues.push('The previous request must be submitted to the director before preparing another. The manager can return it for correction.');
   if(earlier.some(r=>!r.wageLines))issues.push('The older estimated requisition has no dated wage claims. Reconcile or close it before creating a supplementary request.');
   const claims=new Set(earlier.flatMap(r=>r.wageLines||[]).map(l=>`${l.workerId}|${l.team}|${l.date}`));
@@ -677,7 +717,7 @@ export function previewRequisition(state:EstateState,start:string,cutoffDate:str
   const expenseTotal = sumMoney(expenses.map(e => e.requested));
   // Reserve the full wage commitment, including any cash on hand that
   // already reduced the previous request.
-  const held = Math.max(0, cashTotals(state, start, cutoff).expected);
+  const held = Math.max(0, sumMoney([cashTotals(state, start, cutoff).expected, mobileWages(state, week).balance]));
   const reserved = sumMoney(earlier.map(r => r.wages));
   const wageCashHeld = Math.max(0, held - reserved);
   const wageRequest = Math.max(0, wages - wageCashHeld);
@@ -1235,16 +1275,33 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
     }
     case 'transfer.send': {
       const start = weekDate(payload.weekStart), week = mutableWeek(next, start);
-      const request = requisitionById(week, text(payload.requestId, 'Requisition'));
-      if (!request?.approvedAt || !request.directorSubmittedAt || !request.directorSubmittedBy || !activeRequest(request))
-        fail('Select an approved requisition sent to the director.');
-      if (request.directorSubmittedBy === actorId) fail('The sender and receiving manager must be different people.');
-      const { remaining, wageRoom, expenseRoom } = transferRoom(next, week, request);
       const amount = numeric(payload.amount, 'Amount sent', 0, true);
-      if (amount > remaining) fail('This exceeds the unfunded requisition balance. Check pending transfers.');
       const wages = numeric(payload.wages, 'Wage portion', 0);
-      if (wages > amount || wages > wageRoom || amount - wages > expenseRoom) fail('Check the remaining wage and expense amounts on this request.');
-      const note = text(payload.note, 'Reason for partial funding', amount < remaining, 500);
+      let receiver: Pick<MobileTransfer, 'managerId' | 'managerName' | 'managerEmail' | 'requestId'>;
+      let note: string;
+      let releasedAt: string | undefined;
+      if (payload.direct === true) {
+        if (payload.requestId) fail('Choose either a requisition or a direct transfer.');
+        note = text(payload.note, 'Transaction note', true, 500);
+        const email = text(payload.managerEmail, 'Receiving manager').toLowerCase();
+        const member = receivingManagers(next).find(m => m.email === email);
+        if (!member || member.email === actor.email.toLowerCase() || member.authUserId === actorId)
+          fail('Choose an active receiving manager other than the director.');
+        if (wages > amount) fail('The wage portion exceeds the transfer amount.');
+        receiver = { managerId: member.authUserId || email, managerName: member.name, managerEmail: email };
+      } else {
+        const request = requisitionById(week, text(payload.requestId, 'Requisition'));
+        if (!request?.approvedAt || !request.directorSubmittedAt || !request.directorSubmittedBy || !activeRequest(request))
+          fail('Select an approved requisition sent to the director.');
+        if (request.directorSubmittedBy === actorId) fail('The sender and receiving manager must be different people.');
+        const { remaining, wageRoom, expenseRoom } = transferRoom(next, week, request);
+        if (amount > remaining) fail('This exceeds the unfunded requisition balance. Check existing wage funds and pending transfers.');
+        if (wages > amount || wages > wageRoom || amount - wages > expenseRoom) fail('Check the remaining wage and expense amounts on this request.');
+        note = text(payload.note, 'Reason for partial funding', amount < remaining, 500);
+        releasedAt = request.directorSubmittedAt;
+        receiver = { requestId: request.id, managerId: request.directorSubmittedBy,
+          managerName: request.directorSubmittedByName || request.approvedByName || 'Manager' };
+      }
       const network = payload.network;
       if (network !== 'MTN' && network !== 'Airtel') fail('Choose MTN or Airtel.');
       const phone = text(payload.phone, 'Manager’s Mobile Money number').replace(/[\s()-]/g, '').replace(/^\+?256/, '0');
@@ -1257,13 +1314,12 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       if (!/^\d{4}-\d\d-\d\dT([01]\d|2[0-3]):[0-5]\d$/.test(local)) fail('Enter the transfer date and time in Uganda time.');
       date(local.slice(0, 10), 'Transfer date');
       const instant = new Date(local + ':00+03:00');
-      if (instant > clockTime || instant.getTime() + 59999 < Date.parse(request.directorSubmittedAt))
-        fail('Transfer time must be after manager submission and cannot be in the future.');
+      if (instant > clockTime) fail('Transfer time cannot be in the future.');
+      if (releasedAt && instant.getTime() + 59999 < Date.parse(releasedAt)) fail('Transfer time must be after manager submission.');
       const attachmentId = text(payload.attachmentId, 'Transfer evidence', false, 80);
       const transfer: MobileTransfer = {
-        id: id('transfer'), requestId: request.id, amount, wages, network, phone, reference,
+        id: id('transfer'), ...receiver, amount, wages, network, phone, reference,
         sentAt: instant.toISOString(), recordedAt: now, sentBy: actorId, sentByName: actorName,
-        managerId: request.directorSubmittedBy, managerName: request.directorSubmittedByName || request.approvedByName || 'Manager',
         ...(note && { note }), ...(attachmentId && { attachmentId }),
       };
       (week.transfers ??= []).push(transfer);
@@ -1295,7 +1351,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       if (transfer.confirmation) fail('This acknowledgement is final.');
       const identity = { at: now, by: actorId, name: actorName };
       if (action.type === 'transfer.acknowledge') {
-        if (transfer.managerId !== actorId || transfer.sentBy === actorId) fail('Only the manager who sent this requisition can acknowledge the transfer.');
+        if (!receivesTransfer(transfer, actor)) fail(transfer.requestId ? 'Only the manager who sent this requisition can acknowledge the transfer.' : 'Only the receiving manager can acknowledge this direct transfer.');
         const amount = numeric(payload.amount, 'Amount received', 0);
         if (amount !== transfer.amount) {
           if (transfer.report) fail('A discrepancy has already been reported. Ask the director to review it.');
@@ -1309,8 +1365,8 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
         const report = transfer.report;
         if (!report || actorId === transfer.managerId) fail('A manager discrepancy report is required before director review.');
         // Release the original reservation and validate the corrected allocation against all other transfers.
-        const request = requisitionById(week, transfer.requestId)!;
-        const { remaining, wageRoom, expenseRoom } = requestTransfers(week, request);
+        const request = transfer.requestId && requisitionById(week, transfer.requestId);
+        const { remaining, wageRoom, expenseRoom } = request ? transferRoom(next, week, request) : { remaining: 0, wageRoom: 0, expenseRoom: 0 };
         const wages = numeric(payload.wages, 'Confirmed wage portion', 0);
         if (report.amount > remaining + transfer.amount || wages > report.amount || wages > wageRoom + transfer.wages ||
           report.amount - wages > expenseRoom + transfer.amount - transfer.wages)
@@ -1326,8 +1382,12 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const amount = numeric(payload.amount, 'Cash amount', 0, true); const cashManager = manager(next, payload.managerId);
       if (payload.type === 'return' && amount > cashTotals(next, start, cashDate).expected) fail('The cash return exceeds the cash held for this payroll week on that date.');
       const entry: CashMovement = { id: id('cash'), weekStart: start, type: payload.type, date: cashDate, amount, managerId: cashManager.id, reference: text(payload.reference, 'Cash reference', true, 250), recordedBy: actorId };
+      const key = transactionKey(entry.reference);
+      if (!key) fail('Enter a cash reference.');
       if (transferReferenceUsed(next, entry.reference) || next.cash.some(c => c.transferId && transactionKey(c.reference) === transactionKey(entry.reference)))
         fail('This Mobile Money transaction is already recorded. Use the linked withdrawal in Mobile Money.');
+      if (next.cash.some(c => c.weekStart === start && c.type === entry.type && transactionKey(c.reference) === key))
+        fail('This cash reference is already recorded for this type of movement this week. Check the cash register before adding a separate transaction.');
       if (entry.type === 'receipt' && getWeek(next, start).transfers?.length && payload.separateReceipt !== true)
         fail('Use the linked Mobile Money withdrawal or confirm this is a separate physical cash receipt.');
       next.cash.push(entry); assertCashTimeline(next, start); audit(null, entry); break;
@@ -1376,6 +1436,13 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const entry: Expense = { id: old?.id ?? id('expense'), date: expenseDate, crop: crop(payload.crop, true), category: payload.category as Expense['category'], asset: text(payload.asset, 'Asset', false, 120), supplier: text(payload.supplier, 'Supplier/payee', true, 150), description: text(payload.description, 'Expense description', true, 1000), amount, paid, reference: text(payload.reference, 'Expense reference', false, 250), deliveryId, attachmentId: text(payload.attachmentId, 'Attachment ID', false, 250) || undefined,
         recordedAt: old ? old.recordedAt : now, recordedBy: old ? old.recordedBy : actorId, recordedByName: old ? old.recordedByName : actorName,
         updatedAt: now, updatedBy: actorId, updatedByName: actorName, version: id('expense_version') };
+      // A duplicate invoice would otherwise acquire a second ID and could
+      // bypass the per-invoice claim check on the next requisition.
+      const invoiceKey = transactionKey(entry.reference);
+      if (invoiceKey && next.expenses.some(e => e.id !== entry.id && e.date === entry.date &&
+        e.amount === entry.amount && e.supplier.trim().toUpperCase() === entry.supplier.toUpperCase() &&
+        transactionKey(e.reference) === invoiceKey))
+        fail('An invoice with this supplier, reference, date and amount already exists. Check the expense register before entering it again.');
       put(next.expenses, entry); audit(old, entry); break;
     }
     case 'expense.approve': {
@@ -1397,7 +1464,15 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const paymentDate = actualDate(payload.date ?? today, today, 'Expense payment date');
       if (paymentDate < expense.date) fail('An expense payment cannot be dated before the expense.');
       if (amount > expense.amount - expense.paid) fail('The payment exceeds the unpaid expense balance.');
-      const before = clone(expense); expense.paid = sumMoney([expense.paid, amount]); audit(before, expense, { amount, reference, date: paymentDate }); break;
+      const key = transactionKey(reference);
+      if (!key) fail('Enter a supplier payment reference.');
+      if (supplierReferenceUsed(next, expense.id, key))
+        fail('This payment reference is already recorded on this invoice. Check the supplier payments before recording another instalment.');
+      const before = clone(expense);
+      const request = releasedExpenseRequest(next, expense.id);
+      if (request && amount !== expense.amount - expense.paid) fail('Record the full outstanding supplier payment for this requisition.');
+      expense.paid = sumMoney([expense.paid, amount]);
+      audit(before, expense, { amount, reference, date: paymentDate, ...(request && { requestId: request.id }) }); break;
     }
     case 'sale.save': {
       const old = existing(next.sales, payload.id, 'Sale');
