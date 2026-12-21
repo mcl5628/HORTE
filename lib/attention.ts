@@ -9,6 +9,7 @@ import { foodStockAlerts } from './food-stock';
 import { canApproveFoodDailyReport } from './food-daily-report';
 import { coffeeCanRecord, coffeeCanApprove } from './coffee';
 import { hassCanRecord, hassCanApprove } from './hass';
+import { canReview } from './livestock';
 import { teaCanApprove, teaCanRecord, estateStock, lowStock } from './tea-inputs';
 import { morningPluckerReport, morningPluckerRoster } from './morning-pluckers';
 
@@ -17,7 +18,7 @@ export interface AttentionItem {
   id: string;
   title: string;
   detail: string;
-  view: 'register' | 'recruitment' | 'tea' | 'tea-inputs' | 'inputs' | 'foods' | 'coffee' | 'hass' | 'expenses' | 'payroll' | 'drafts';
+  view: 'register' | 'recruitment' | 'tea' | 'tea-inputs' | 'inputs' | 'foods' | 'coffee' | 'hass' | 'livestock' | 'expenses' | 'payroll' | 'drafts';
   actionLabel: string;
   count: number;
   severity: 'info' | 'warning' | 'urgent';
@@ -53,6 +54,12 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
       view: 'inputs', actionLabel: 'Open Inputs', count: 1, severity: 'warning' }));
   const isClerk = actor.roles.includes('clerk'), isManager = actor.roles.includes('manager');
   const mobile: AttentionItem[] = [];
+  const pendingLivestock = state.livestockEntries?.filter(entry => canReview(entry, actor)) || [];
+  if (pendingLivestock.length) mobile.push({
+    id: 'livestock-review', title: actor.roles.includes('director') ? 'Livestock proceeds awaiting receipt' : 'Livestock entries awaiting review',
+    detail: 'Confirm payments only after receiving the money.', view: 'livestock', actionLabel: 'Review livestock',
+    count: pendingLivestock.length, severity: 'warning',
+  });
   for (const w of state.weeks) {
     if (!w.transfers?.length) continue;
     const balance = mobileWages(state, w);

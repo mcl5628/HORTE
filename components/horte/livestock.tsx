@@ -1,0 +1,217 @@
+'use client';
+
+import { useState, type FormEvent } from 'react';
+import { Plus, ArrowUpRight } from 'lucide-react';
+import type { PageProps } from '@/lib/types';
+import { canReview, livestockSummary, movements, products, type LivestockEntry, type Movement, type Product } from '@/lib/livestock';
+import { receivingManagers } from '@/lib/mobile-money';
+import { animalLabel, animalRegister, unassigned } from '@/lib/animals';
+import { AnimalRegister, AnimalDetails, ProductionBook } from './animal-register';
+import { AnimalAnalytics } from './animal-analytics';
+import { addDays, money, number, prettyDate, todayKampala } from '@/lib/format';
+import { Button, Badge, Empty, Field, Help, Input, Modal, PageHeading, Panel, Select, Stat, Submit } from './ui';
+
+const units = { milk: 'litre', eggs: 'egg', birds: 'bird', cattle: 'head' };
+type Form = { kind: Movement; sale?: LivestockEntry; balance?: number };
+function quantity(product: Product, value: number) {
+  return number(value, 3) + (product === 'milk' ? ' L' : '');
+}
+function description(entry: LivestockEntry) {
+  return [movements[entry.kind], entry.product && products[entry.product], entry.buyer].filter(Boolean).join(' · ');
+}
+function Details({ entry: e }: { entry: LivestockEntry }) {
+  return <div>
+    <strong>{description(e)}</strong>
+    <AnimalDetails entry={e}/>
+    {!e.profile && e.quantity != null && <div>{quantity(e.product!, e.quantity)} {e.unitPrice && <>× {money(e.unitPrice)} = {money(e.total!)}</>}</div>}
+    {!!e.amount && <div>{money(e.amount)} · {e.method === 'mobile' ? 'Mobile Money' : 'Cash'} · {e.reference}
+      {e.managerName && <> · To {e.managerName}</>}</div>}
+    {e.kind === 'sale' && !e.amount && <div>Sold on credit</div>}
+    {e.note && <div>{e.note}</div>}
+    {e.reason && <div>Rejected · {e.reason}</div>}
+  </div>;
+}
+
+function EntryForm({ form, close, props }: { form: Form; close: () => void; props: PageProps }) {
+  const { actor, busy, dispatch, state } = props;
+  const [kind, setKind] = useState(form.kind);
+  const [product, setProduct] = useState<Product>('milk');
+  const [qty, setQty] = useState('');
+  const [price, setPrice] = useState('');
+  const [paid, setPaid] = useState(String(form.balance ?? ''));
+  const sale = kind === 'sale', handover = kind === 'handover', payment = kind === 'payment';
+  const total = Math.round(Math.round(Number(qty) * 1000) * Number(price) / 1000);
+  const managers = receivingManagers(state).filter(m => m.email.toLowerCase() !== actor.email.toLowerCase());
+  const reason = ['use', 'loss', 'addition'].includes(kind);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(event.currentTarget));
+    const payload = { ...fields, kind, saleId: form.sale?.id,
+      ...(!handover && !payment && { product, quantity: Number(qty) }),
+      ...(sale && { unitPrice: Number(price) }),
+      ...((sale || handover || payment) && { amount: Number(paid) }) };
+    if (await dispatch(handover ? 'livestock.handover' : 'livestock.record', payload)) close();
+  }
+  return <Modal open onClose={close} title={handover ? 'Record handover to director' : payment ? 'Record buyer payment' : sale ? 'Record sale' : 'Record stock movement'}
+    description={handover ? 'Record money already sent. It stays in your balance until the director confirms receipt.' : 'The manager reviews the entry before balances change.'}>
+    <form className="stack" onSubmit={submit}>
+      {form.sale && <Help>{description(form.sale)} · {prettyDate(form.sale.date)} · {money(form.balance!)} still due</Help>}
+      <div className="form-grid">
+        <Field label="Date"><Input name="date" type="date" required min={form.sale?.date} max={actor.today || todayKampala()} defaultValue={actor.today || todayKampala()}/></Field>
+        {!payment && !handover && <>
+          {!sale && <Field label="Movement"><Select name="kind" value={kind} onChange={e => {
+            const next = e.target.value as Movement;
+            setKind(next);
+            if (next === 'opening') setProduct('milk');
+          }}>
+            {(['opening','use','loss'] as const).map(k => <option key={k} value={k}>{movements[k]}</option>)}
+          </Select></Field>}
+          <Field label="Product"><Select name="product" value={product} onChange={e => setProduct(e.target.value as Product)}>
+            {(Object.keys(products) as Product[]).filter(p => kind !== 'opening' || ['milk','eggs'].includes(p))
+              .map(p => <option key={p} value={p}>{products[p]}</option>)}
+          </Select></Field>
+          {(product === 'cattle' || product === 'birds') && <Field label={product === 'cattle' ? 'Ear tag' : 'Poultry batch'}>
+            <Select key={product} name="animalId" required defaultValue="">
+              <option value="">Choose stock</option>
+              {animalRegister(state.livestockEntries || []).filter(a => a.species === product && a.count > 0)
+                .map(a => <option key={a.id} value={a.id}>{animalLabel(a)} · {a.count}</option>)}
+              {unassigned(state.livestockEntries || [],product) > 0 && <option value="unassigned">Unassigned stock</option>}
+            </Select></Field>}
+          <Field label={product === 'cattle' ? 'Number of cattle' : 'Quantity (' + units[product] + 's)'} hint={product === 'eggs' ? 'Count individual eggs, including those in trays.' : undefined}>
+            <Input name="quantity" type="number" required min={product === 'milk' ? 0.001 : 1} step={product === 'milk' ? 0.001 : 1}
+              value={qty} onChange={e => setQty(e.target.value)}/>
+          </Field>
+          {sale && <>
+            <Field label="Buyer"><Input name="buyer" required maxLength={100}/></Field>
+            <Field label={'UGX per ' + units[product]}><Input name="unitPrice" required type="number" min={1} value={price} onChange={e => setPrice(e.target.value)}/></Field>
+          </>}
+        </>}
+        {(payment || sale || handover) && <>
+          {sale && <div className="full"><Help>Sale total <strong>{money(total)}</strong> · Buyer balance {money(Math.max(0, total - Number(paid)))}</Help></div>}
+          <Field label={handover ? 'Amount sent (UGX)' : 'Paid to manager (UGX)'} hint={sale ? 'Enter zero for a credit sale.' : undefined}>
+            <Input name="amount" type="number" required min={sale ? 0 : 1} max={sale ? total : form.balance} value={paid} onChange={e => setPaid(e.target.value)}/>
+          </Field>
+          {(!sale || Number(paid) > 0) && <>
+            {!handover && <Field label="Receiving manager"><Select required name="managerEmail" defaultValue={managers.length === 1 ? managers[0].email : ''}>
+              <option value="">Select manager</option>{managers.map(m => <option key={m.email} value={m.email}>{m.name} · {m.email}</option>)}
+            </Select></Field>}
+            <Field label="Payment method"><Select name="method"><option value="cash">Cash</option><option value="mobile">Mobile Money</option></Select></Field>
+            <Field label="Receipt or transaction reference"><Input name="reference" required maxLength={80}/></Field>
+          </>}
+        </>}
+        <Field className="full" label={reason ? 'Explanation' : 'Notes (optional)'}><Input name="note" required={reason} maxLength={250}/></Field>
+      </div>
+      <div className="form-actions"><Button type="button" variant="secondary" onClick={close}>Cancel</Button>
+        <Submit busy={busy}>{handover ? 'Request acknowledgement' : 'Send to manager'}</Submit>
+      </div>
+    </form>
+  </Modal>;
+}
+
+export function LivestockPage(props: PageProps) {
+  const { actor, state, busy, dispatch, weekStart } = props;
+  const [tab, setTab] = useState('Overview');
+  const [focus, setFocus] = useState('');
+  const [form, setForm] = useState<Form | null>(null);
+  const [review, setReview] = useState<{ id: string; reject: boolean } | null>(null);
+  const [filter, setFilter] = useState('all');
+  const entries = [...(state.livestockEntries || [])].sort((a,b) => b.date.localeCompare(a.date) || b.recordedAt.localeCompare(a.recordedAt));
+  const summary = livestockSummary(entries);
+  const clerk = actor.roles.includes('clerk'), manager = actor.roles.includes('manager');
+  const holder = summary.holders.get(actor.id);
+  const available = holder ? holder.held - holder.pending : 0;
+  const current = entries.find(e => e.id === review?.id && canReview(e, actor));
+  const visible = entries.filter(e => filter === 'all' || filter === e.status)
+    .sort((a,b) => Number(b.status === 'pending') - Number(a.status === 'pending'));
+  const end = addDays(weekStart, 6);
+  const production = (p: Product) => entries.reduce((total, e) => total + (e.status === 'approved' && e.product === p &&
+    e.kind === 'production' && e.date >= weekStart && e.date <= end ? e.quantity! : 0), 0);
+  async function decide(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!current || !review) return;
+    const reason = new FormData(event.currentTarget).get('reason');
+    if (await dispatch(current.kind === 'handover' ? 'livestock.receive' : 'livestock.review',
+      { id: current.id, decision: review.reject ? 'reject' : 'approve', reason })) setReview(null);
+  }
+  return <>
+    <PageHeading eyebrow="ESTATE OPERATIONS" title="Livestock" description="Cattle and poultry · Stock and proceeds across all dates">
+      {clerk && tab === 'Overview' && <><Button variant="secondary" onClick={() => setForm({ kind: 'opening' })}><Plus size={16}/>Stock movement</Button>
+        <Button onClick={() => setForm({ kind: 'sale' })}><Plus size={16}/>Record sale</Button></>}
+      {manager && available > 0 && <Button onClick={() => setForm({ kind: 'handover', balance: available })}>Record handover <ArrowUpRight size={16}/></Button>}
+    </PageHeading>
+    <div className="tabs" aria-label="Livestock sections">
+      {['Overview','Cattle','Poultry','Production','Analytics'].map(t => <button key={t}
+        className={'tab' + (t === tab ? ' active' : '')} aria-pressed={tab === t}
+        onClick={() => { setTab(t); setFocus(''); }}>{t}</button>)}
+    </div>
+    {(tab === 'Cattle' || tab === 'Poultry') && <AnimalRegister key={tab} props={props} species={tab === 'Cattle' ? 'cattle' : 'birds'}
+      analyse={id => { setFocus(id); setTab('Analytics'); }}/>}
+    {tab === 'Production' && <ProductionBook props={props}/>}
+    {tab === 'Analytics' && <AnimalAnalytics entries={state.livestockEntries || []} today={actor.today || todayKampala()} initial={focus}/>}
+    {tab === 'Overview' && <>
+    <div className="stat-grid">
+      <Stat label="Approved sales" value={money(summary.sold)} note={money(summary.collected) + ' collected'}/>
+      <Stat label="Buyers owe" value={money(summary.due)} note="Excludes pending payments"/>
+      <Stat label="Awaiting manager receipt" value={money(summary.awaiting)} note="Reported payments"/>
+      <Stat label="Held by managers" value={money(summary.held)} note={money(summary.handedOver) + ' received by director'}/>
+    </div>
+    <div className="stack">
+      {summary.holders.size > 0 && <Panel className="panel-pad stack">
+        <h2>Manager balances</h2>
+        {[...summary.holders].map(([id,h]) => <div key={id}><strong>{h.name} · {money(h.held)}</strong>
+          <p>{money(h.pending)} awaiting director acknowledgement · {money(h.held - h.pending)} available for handover</p></div>)}
+      </Panel>}
+      <Panel>
+        <div className="toolbar"><h2>Activity & approvals</h2>
+          <Select aria-label="Activity status" value={filter} onChange={e => setFilter(e.target.value)}>
+            <option value="pending">Pending review</option><option value="approved">Approved</option>
+            <option value="rejected">Rejected</option><option value="all">All activity</option>
+          </Select>
+        </div>
+        {!visible.length ? <Empty title="No matching entries" description="Choose another status to see more activity."/> :
+          <div className="table-wrap"><table className="data-table"><thead><tr><th>Date & recorder</th><th>Details</th><th>Status</th><th>Review</th></tr></thead>
+            <tbody>{visible.map(e => <tr key={e.id}>
+              <td>{prettyDate(e.date)}<small>{e.recordedName}</small></td><td><Details entry={e}/></td>
+              <td><Badge tone={e.status === 'approved' ? 'green' : e.status === 'pending' ? 'amber' : 'red'}>{e.status}</Badge></td>
+              <td>{canReview(e, actor) ? <div className="heading-actions">
+                <Button onClick={() => setReview({ id: e.id, reject: false })}>{e.amount ? 'Confirm receipt' : 'Approve'}</Button>
+                <Button variant="secondary" onClick={() => setReview({ id: e.id, reject: true })}>Reject</Button>
+              </div> : e.reviewedName || (e.kind === 'handover' ? 'Director' : e.managerName || 'Manager')}</td>
+            </tr>)}</tbody></table></div>}
+      </Panel>
+      <Panel>
+        <div className="panel-header"><div><h2>Approved stock</h2><p>Production from {prettyDate(weekStart)} to {prettyDate(end)} · Includes Sunday</p></div></div>
+        <div className="table-wrap"><table className="data-table"><thead><tr><th>Product</th><th>Produced this week</th><th>On hand now</th></tr></thead>
+          <tbody>{(Object.keys(products) as Product[]).map(p => <tr key={p}><td>{products[p]}</td>
+            <td>{p === 'milk' || p === 'eggs' ? quantity(p, production(p)) : '—'}</td>
+            <td><strong>{quantity(p, summary.stock[p])}</strong></td></tr>)}</tbody></table></div>
+      </Panel>
+      <Panel>
+        <div className="panel-header"><div><h2>Sales & buyer payments</h2><p>Record later payments against the original approved sale.</p></div></div>
+        {!summary.sales.length ? <Empty title="No approved sales yet" description="Enter opening stock or production before the first sale."/> :
+          <div className="table-wrap"><table className="data-table"><thead><tr><th>Buyer & date</th><th>Product</th><th>Sale total</th>
+            <th>Confirmed</th><th>Pending</th><th>Still due</th>{clerk && <th>Payment</th>}</tr></thead>
+            <tbody>{summary.sales.map(({ sale, confirmed, pending, balance }) => <tr key={sale.id}>
+              <td>{sale.buyer}<small>{prettyDate(sale.date)}</small></td>
+              <td>{products[sale.product!]} · {quantity(sale.product!, sale.quantity!)}</td>
+              <td>{money(sale.total!)}</td><td>{money(confirmed)}</td><td>{money(pending)}</td><td><strong>{money(balance)}</strong></td>
+              {clerk && <td>{balance > 0 ? <Button variant="secondary" onClick={() => setForm({ kind: 'payment', sale, balance })}>Record payment</Button>
+                : pending ? 'Awaiting receipt' : <Badge tone="green">Paid</Badge>}</td>}
+            </tr>)}</tbody></table></div>}
+      </Panel>
+    </div>
+    </>}
+    {form && <EntryForm form={form} close={() => setForm(null)} props={props}/>}
+    {current && review && <Modal open onClose={() => setReview(null)} title={review.reject ? 'Reject entry' : current.amount ? 'Confirm money received' : 'Approve entry'}
+      description={prettyDate(current.date) + ' · Recorded by ' + current.recordedName}>
+      <form className="stack" onSubmit={decide}>
+        <Details entry={current}/>
+        {review.reject ? <Field label="Reason for rejection"><Input required name="reason" maxLength={250}/></Field> :
+          !!current.amount && <Help>Confirm only if you personally received {money(current.amount)}. This records the receipt in HORTE.</Help>}
+        <div className="form-actions"><Button type="button" variant="secondary" onClick={() => setReview(null)}>Cancel</Button>
+          <Submit busy={busy}>{review.reject ? 'Reject entry' : current.amount ? 'I received ' + money(current.amount) : 'Approve entry'}</Submit>
+        </div>
+      </form>
+    </Modal>}
+  </>;
+}

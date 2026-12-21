@@ -55,5 +55,6 @@ export function transactionKey(value: string) {
 
 export function transferReferenceUsed(state: EstateState, reference: string) {
   const key = transactionKey(reference);
-  return state.weeks.some(w => w.transfers?.some(t => transactionKey(t.reference) === key));
+  return state.weeks.some(w => w.transfers?.some(t => transactionKey(t.reference) === key)) ||
+    !!state.livestockEntries?.some(e => e.method === 'mobile' && e.status !== 'rejected' && transactionKey(e.reference!) === key);
 }

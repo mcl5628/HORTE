@@ -6,6 +6,8 @@ export const staffRoles = {
   clerk: 'Clerk',
   director: 'Director',
   supervisor: 'Team supervisor',
+  dairy: 'Cattle attendant',
+  poultry: 'Poultry attendant',
 };
 
 export function staffRoleValue(title = '') {

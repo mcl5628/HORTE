@@ -4,7 +4,7 @@
 
 This is a visual and typography update to the current HORTE estate manager.
 
-- A white sidebar with the full-color HORTE logo, evergreen navigation highlights and a light grey workspace.
+- A white sidebar with the full-color HORTE logo, evergreen navigation highlights and the Forest Mist gradient with two glass-like circles behind the workspace.
 - A standalone sign-in page with an illustrated tea landscape that adapts to smaller screens.
 - Consistent form labels, buttons, financial figures and status indicators.
 - Responsive payroll controls that keep all six sections visible on small screens.

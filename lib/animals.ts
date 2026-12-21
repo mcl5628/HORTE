@@ -1,0 +1,192 @@
+import type { LivestockEntry } from './livestock';
+import { addDays } from './format';
+
+export const cattleStages = {
+  milking: 'Milking cow', dry: 'Dry cow', heifer: 'Heifer', femaleCalf: 'Female calf',
+  maleCalf: 'Male calf', bull: 'Bull', steer: 'Steer',
+};
+export const birdStages = {
+  layer: 'Laying hens', resting: 'Non-laying hens', pullet: 'Pullets',
+  chick: 'Chicks', rooster: 'Roosters', broiler: 'Broilers',
+};
+export const stages = { ...cattleStages, ...birdStages };
+export type Stage = keyof typeof stages;
+export type Species = 'cattle' | 'birds';
+export type Session = 'morning' | 'evening' | 'daily';
+export type Sex = 'Female' | 'Male' | 'Mixed' | 'Unknown';
+export interface AnimalProfile {
+  code: string;
+  name: string;
+  species: Species;
+  stage: Stage;
+  sex: Sex;
+  breed: string;
+  born: string;
+  age: string;
+  source: string;
+  count: number;
+}
+export interface Animal extends AnimalProfile {
+  id: string;
+  date: string;
+  description: string;
+}
+
+export function fixedSex(stage: Stage): Sex | undefined {
+  if (['chick','broiler'].includes(stage)) return undefined;
+  return ['maleCalf','bull','steer','rooster'].includes(stage) ? 'Male' : 'Female';
+}
+export function animalLabel(p: AnimalProfile) {
+  return p.name ? p.code + ' – ' + p.name : p.code;
+}
+export const exitStock = (e: LivestockEntry) => ['sale','loss','use'].includes(e.kind);
+export const productive = (stage: Stage) => stage === 'milking' || stage === 'layer';
+
+export function animalRegister(entries: LivestockEntry[], date = '9999-12-31') {
+  const animals = new Map<string, Animal>();
+  const approved = entries.filter(e => e.status === 'approved' && e.date <= date);
+  for (const e of approved) {
+    if (e.profile) animals.set(e.id, { ...e.profile, id: e.id, date: e.date, description: e.note });
+  }
+  for (const e of approved.filter(e => e.animalId && (e.kind === 'change' || exitStock(e)))
+    .sort((a,b) => a.date.localeCompare(b.date))) {
+    const a = animals.get(e.animalId!);
+    if (!a) continue;
+    if (e.profile) a.count -= e.profile.count;
+    else if (exitStock(e)) a.count -= e.quantity!;
+    else {
+      a.stage = e.stage!;
+      a.sex = fixedSex(a.stage) || a.sex;
+    }
+  }
+  return [...animals.values()].sort((a,b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
+}
+
+// Existing anonymous headcounts form a separate pool. Assigning a profile
+// consumes that pool without adding to physical stock a second time.
+export function unassigned(entries: LivestockEntry[], species: Species, date = '9999-12-31') {
+  let balance = 0;
+  for (const e of entries) {
+    if (e.product !== species || e.status === 'rejected' || e.date > date || e.animalId) continue;
+    if (e.profile) {
+      if (!e.quantity) balance -= e.profile.count;
+    } else if (exitStock(e)) balance -= e.quantity!;
+    else if (e.status === 'approved') balance += e.quantity || 0;
+  }
+  return balance;
+}
+function field(value: unknown, label: string, required = false, limit = 100) {
+  if (value != null && typeof value !== 'string') throw Error('Invalid ' + label + '.');
+  const result = typeof value === 'string' ? value.trim() : '';
+  if ((required && !result) || result.length > limit) throw Error('Check ' + label + '.');
+  return result;
+}
+function count(value: unknown) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 1_000_000_000)
+    throw Error('Enter a positive whole number of animals.');
+  return value;
+}
+function codeFor(value: unknown, entries: LivestockEntry[], species: Species) {
+  const code = field(value, species === 'cattle' ? 'ear tag' : 'batch ID', true, 50).toUpperCase();
+  if (entries.some(e => e.profile?.species === species && e.profile.code === code && e.status !== 'rejected'))
+    throw Error('That ear tag or batch ID is already registered or awaiting approval.');
+  return code;
+}
+function readStage(value: unknown, species: Species) {
+  if (typeof value !== 'string' || !Object.hasOwn(species === 'cattle' ? cattleStages : birdStages, value))
+    throw Error('Select a valid animal category.');
+  return value as Stage;
+}
+
+export function prepareAnimal(entries: LivestockEntry[], e: LivestockEntry, p: Record<string,unknown>) {
+  if (e.kind === 'register') {
+    const species = p.product;
+    if (species !== 'cattle' && species !== 'birds') throw Error('Select cattle or poultry.');
+    const stage = readStage(p.stage, species);
+    const sex = fixedSex(stage) ?? p.sex;
+    if (!['Male','Female','Mixed','Unknown'].includes(String(sex)) || typeof sex !== 'string' || (p.sex && p.sex !== sex))
+      throw Error('Check the sex for this category.');
+    const born = field(p.born, 'birth date');
+    if (born && (!/^\d{4}-\d\d-\d\d$/.test(born) || born > e.date || born < '1900-01-01' ||
+      !Number.isFinite(Date.parse(born)) || addDays(born,0) !== born)) throw Error('Check the birth or hatch date.');
+    const source = field(p.source, 'source', true);
+    if (!['existing','opening','birth','purchase','other'].includes(source)) throw Error('Select a registration source.');
+    const size = count(p.count);
+    if (species === 'cattle' && size !== 1) throw Error('Register one ear tag at a time.');
+    e.product = species;
+    e.profile = {
+      code: codeFor(p.code, entries, species), species, stage, sex: sex as Sex, born, source, count: size,
+      name: field(p.name, 'name'), breed: field(p.breed, 'breed'), age: field(p.age, 'estimated age'),
+    };
+    if (source !== 'existing') e.quantity = size;
+    return;
+  }
+  const producing = e.kind === 'production';
+  const outgoing = exitStock(e) && (e.product === 'cattle' || e.product === 'birds');
+  if (!producing && !outgoing && e.kind !== 'health' && e.kind !== 'change') return;
+  if (outgoing && (!p.animalId || p.animalId === 'unassigned')) return; // Only the unassigned pool can be used.
+  const animal = animalRegister(entries, e.date).find(a => a.id === p.animalId && a.count > 0);
+  if (!animal) throw Error('Choose an approved, active animal or batch for this date.');
+  e.animalId = animal.id;
+  e.animalLabel = animalLabel(animal);
+  if (outgoing && e.product !== animal.species) throw Error('Choose a matching animal or batch.');
+  if (producing) {
+    const milk = e.product === 'milk';
+    if (animal.stage !== (milk ? 'milking' : 'layer')) throw Error('Select a milking cow or laying batch.');
+    if (milk && p.session !== 'morning' && p.session !== 'evening') throw Error('Choose morning or evening.');
+    e.session = milk ? p.session as Session : 'daily';
+    if (e.quantity === 0 && !e.note) throw Error('Explain zero production.');
+    if (entries.some(item => item.status !== 'rejected' && item.animalId === animal.id &&
+      item.date === e.date && item.session === e.session)) throw Error('This production session is already recorded.');
+  }
+  if (e.kind === 'change') {
+    const stage = readStage(p.stage, animal.species);
+    if (stage === animal.stage) throw Error('Select a different category.');
+    const sex = fixedSex(stage);
+    if (sex && ['Male','Female'].includes(animal.sex) && sex !== animal.sex) throw Error('Category conflicts with recorded sex.');
+    e.stage = stage;
+    if (animal.species === 'birds' && p.count !== undefined) {
+      const size = count(p.count);
+      if (size > animal.count) throw Error('Count exceeds this batch.');
+      if (size < animal.count) {
+        e.profile = { species:'birds', breed:animal.breed, age:animal.age, born:animal.born,
+          code: codeFor(p.code, entries, 'birds'), count: size, stage,
+          sex: sex || animal.sex, source: 'split', name: '' };
+        e.product = 'birds';
+      }
+    }
+  }
+}
+
+// Changes are effective for the whole day. Prevent backdated changes from
+// reclassifying a session or removing an animal with later activity.
+export function checkAnimals(entries: LivestockEntry[], e: LivestockEntry) {
+  if (!e.animalId && (e.product === 'birds' || e.product === 'cattle') && (e.profile || exitStock(e))) {
+    for (const date of new Set([e.date, ...entries.filter(i => i.product === e.product && i.date > e.date).map(i => i.date)])) {
+      if (unassigned(entries, e.product, date) < 0) throw Error('Insufficient unassigned stock. Select a registered animal or batch.');
+    }
+  }
+  if (!e.animalId) return;
+  const others = entries.filter(i => i.animalId === e.animalId && i.status !== 'rejected' && i.id !== e.id);
+  if (e.kind === 'change' && others.some(i => exitStock(i) && i.status === 'pending'))
+    throw Error('Review pending animal movements before changing category.');
+  if (exitStock(e) && others.some(i => i.kind === 'change' && i.status === 'pending'))
+    throw Error('Review the pending category change before moving animals.');
+  if (e.kind === 'change' || others.some(i => i.kind === 'change' && i.status === 'pending')) {
+    if (others.some(i => i.kind === 'change' && (i.status === 'pending' || i.date >= e.date)) && e.kind === 'change')
+      throw Error('Review earlier changes first. Only one category change is allowed per day.');
+    if (e.kind === 'change' && others.some(i => i.date >= e.date && (i.session || exitStock(i))))
+      throw Error('Choose a change date after the last production or stock movement.');
+    if (others.some(i => i.kind === 'change' && i.status === 'pending' && i.date <= e.date))
+      throw Error('Wait for the category change to be reviewed.');
+  }
+  if (!exitStock(e) && !e.session && e.kind !== 'health') return;
+  const original = entries.find(i => i.id === e.animalId)?.profile;
+  if (!original) throw Error('Registration missing.');
+  const reserved = [e,...others].reduce((n,i) => n + (exitStock(i) ? i.quantity! : i.profile?.count || 0), 0);
+  if (reserved > original.count) throw Error('Insufficient animals in this batch or ear tag already reserved.');
+  if (reserved === original.count) {
+    const last = [e,...others].filter(exitStock).map(i => i.date).sort().at(-1);
+    if (last && [e,...others].some(i => i.date > last)) throw Error('An animal cannot have records after leaving the estate.');
+  }
+}

@@ -11,6 +11,8 @@ import { TEAM_LABELS, type PageProps, type Team } from '@/lib/types';
 import { Badge, Button, PageHeading, Panel } from './ui';
 import { ReconciliationSummary } from './payroll-reconciliation';
 import { DIRECT_TRANSFER } from '@/lib/mobile-money';
+import { livestockSummary } from '@/lib/livestock';
+import { animalRegister } from '@/lib/animals';
 
 type Navigate = (view: string, target?: AttentionTarget) => void;
 type DashboardProps = Pick<PageProps, 'state' | 'actor' | 'weekStart' | 'setWeekStart'> & {
@@ -154,6 +156,10 @@ function WeeklyWorkers({ report }: { report: DirectorReport }) {
 }
 
 export function DirectorDashboard({ state, actor, weekStart, setWeekStart, onNavigate, picker }: DashboardProps) {
+  const livestock = livestockSummary(state.livestockEntries);
+  const animals = animalRegister(state.livestockEntries || []);
+  const milking = animals.filter(a => a.stage === 'milking' && a.count).length;
+  const laying = animals.reduce((n,a) => a.stage === 'layer' ? n + a.count : n,0);
   const r = useMemo(() => directorDashboard(state, actor, weekStart), [state, actor, weekStart]);
   if (!r) return null;
   const { cash, requests, reconciliation, sales, tea, expenses } = r;
@@ -203,6 +209,23 @@ export function DirectorDashboard({ state, actor, weekStart, setWeekStart, onNav
       </section>
       <WatchList report={r} weekStart={weekStart} open={onNavigate}/>
     </div>
+    {!!state.livestockEntries?.length && <Panel className="director-card">
+      <div className="director-head"><h2>Livestock · current balances</h2>
+        <Button variant="ghost" onClick={() => open('livestock')}>Open livestock <ArrowUpRight size={15}/></Button>
+      </div>
+      <div className="director-metrics">
+        <button onClick={() => open('livestock')}>With managers<strong>{money(livestock.held)}</strong></button>
+        <button onClick={() => open('livestock')}>Awaiting manager receipt<strong>{money(livestock.awaiting)}</strong></button>
+        <button onClick={() => open('livestock')}>Buyers still owe<strong>{money(livestock.due)}</strong></button>
+        <button onClick={() => open('livestock')}>Awaiting your receipt<strong>{money(livestock.pendingHandover)}</strong></button>
+      </div>
+      <div className="director-cash">
+        <span>Total cattle <strong>{number(livestock.stock.cattle)}</strong></span>
+        <span>Milking cows <strong>{number(milking)}</strong></span>
+        <span>Total birds <strong>{number(livestock.stock.birds)}</strong></span>
+        <span>Laying hens <strong>{number(laying)}</strong></span>
+      </div>
+    </Panel>}
     <Panel className="director-card director-money">
       <div className="director-head"><h2><Banknote size={20}/>Payroll and cash</h2><Badge tone={r.approved ? 'green' : 'neutral'}>{status}</Badge></div>
       <div className="director-metrics">

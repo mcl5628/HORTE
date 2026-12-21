@@ -19,6 +19,8 @@ import { DailyAttendancePage } from './daily-attendance';
 import { Foods } from './foods';
 import { CoffeePage } from './coffee';
 import { HassPage } from './hass';
+import { LivestockPage } from './livestock';
+import { Egg } from 'lucide-react';
 import { TeaInputsPage } from './tea-inputs';
 import { ReportsPage } from './reports';
 import { AnalyticsPage } from './analytics';
@@ -48,6 +50,7 @@ const nav = [
   { id: 'foods', label: 'Foods', icon: CookingPot },
   { id: 'coffee', label: 'Coffee', icon: Coffee },
   { id: 'hass', label: 'Hass operations', icon: Sprout },
+  { id: 'livestock', label: 'Livestock', icon: Egg },
   { id: 'payroll', label: 'Payroll & cash', icon: Wallet, group: 'FINANCE' },
   { id: 'rates', label: 'Wage rates', icon: Banknote },
   { id: 'expenses', label: 'Expenses', icon: ReceiptText },
@@ -267,7 +270,7 @@ function Workspace({ onExpire }: { onExpire: () => void }) {
   const props:PageProps={state,actor,dispatch,busy,weekStart,setWeekStart:selectWeek,selectedDate,setSelectedDate,notify,recordId:recordTarget.recordId,initialRecordWeek:recordTarget.weekStart};
   let page=<Overview {...props} navigate={navigate} onNavigate={openAttention}/>;
   if(view==='calendar')page=<WorkCalendarPage key={weekStart} {...props} picker={<WeeklyPicker week={weekStart} onChange={selectWeek}/>}/>;
-  if(view==='analytics')page=<AnalyticsPage {...props}/>;if(view==='drafts')page=<DraftsPage {...props} onNavigate={openAttention}/>;if(view==='foods')page=<Foods {...props}/>;if(view==='coffee')page=<CoffeePage {...props}/>;if(view==='hass')page=<HassPage {...props}/>;if(view==='inputs')page=<TeaInputsPage key="inputs" {...props} store/>;if(view==='tea-inputs')page=<TeaInputsPage key="tea" {...props}/>;if(view==='workers')page=<DailyAttendancePage {...props}/>;if(view==='recruitment')page=<RecruitmentPage {...props} openRegister={team=>{setRegisterTeam(team);navigate('register');}}/>;if(view==='register')page=<RegisterPage {...props} initialTeam={registerTeam}/>;if(view==='tea')page=<TeaPage {...props}/>;if(view==='payroll')page=<PayrollPage {...props} initialTab={payrollTab}/>;if(view==='rates')page=<RatesPage {...props}/>;if(view==='expenses')page=<ExpensesPage {...props}/>;if(view==='production')page=<ProductionPage {...props}/>;if(view==='reports')page=<ReportsPage key={actor.id} />;if(view==='audit')page=<AuditPage {...props}/>;if(view==='settings')page=<SettingsPage {...props} onCredentialsChanged={()=>fetchLive(false)}/>;
+  if(view==='analytics')page=<AnalyticsPage {...props}/>;if(view==='drafts')page=<DraftsPage {...props} onNavigate={openAttention}/>;if(view==='foods')page=<Foods {...props}/>;if(view==='coffee')page=<CoffeePage {...props}/>;if(view==='livestock')page=<LivestockPage {...props}/>;if(view==='hass')page=<HassPage {...props}/>;if(view==='inputs')page=<TeaInputsPage key="inputs" {...props} store/>;if(view==='tea-inputs')page=<TeaInputsPage key="tea" {...props}/>;if(view==='workers')page=<DailyAttendancePage {...props}/>;if(view==='recruitment')page=<RecruitmentPage {...props} openRegister={team=>{setRegisterTeam(team);navigate('register');}}/>;if(view==='register')page=<RegisterPage {...props} initialTeam={registerTeam}/>;if(view==='tea')page=<TeaPage {...props}/>;if(view==='payroll')page=<PayrollPage {...props} initialTab={payrollTab}/>;if(view==='rates')page=<RatesPage {...props}/>;if(view==='expenses')page=<ExpensesPage {...props}/>;if(view==='production')page=<ProductionPage {...props}/>;if(view==='reports')page=<ReportsPage key={actor.id} />;if(view==='audit')page=<AuditPage {...props}/>;if(view==='settings')page=<SettingsPage {...props} onCredentialsChanged={()=>fetchLive(false)}/>;
   const content = loading ? (
     <div className="loading-screen"><LoaderCircle size={28} className="spin"/><strong>Opening your estate</strong><span>Bringing your records together…</span></div>
   ) : error && (errorStatus===401 || errorStatus===403) ? (

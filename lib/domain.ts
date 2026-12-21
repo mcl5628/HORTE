@@ -16,7 +16,9 @@ import { casualClock, casualNumber, DAILY_TEAMS, isDailyTeam, nextCasualSequence
 import { applyFoodAction } from './food';
 import { applyFoodDailyReportAction } from './food-daily-report';
 import { applyCoffeeAction } from './coffee';
+import { canReview, checkAvailability, livestockSummary, products, movements, type LivestockEntry, type Movement, type Product } from './livestock';
 import { applyHassAction } from './hass';
+import { prepareAnimal, checkAnimals } from './animals';
 import { applyTeaInputAction } from './tea-inputs';
 import { assertPreviousDraftWeek, currentWorkWeek, inWorkWeek } from './work-weeks';
 
@@ -33,7 +35,7 @@ export function emptyState(): EstateState {
   return {
     schemaVersion: 1, people: [], attendance: [], weighings: [], rates: [],
     deliveries: [], dailyPluckingReports: [], morningPluckerMarks: [], morningPluckerReports: [], receipts: [], weeks: [], cash: [], payments: [], counts: [],
-    expenses: [], foodEntries: [], foodDailyReports: [], coffeeEntries: [], hassEntries: [], teaInputEntries: [], sales: [], production: [], audit: [], members: [],
+    expenses: [], foodEntries: [], foodDailyReports: [], coffeeEntries: [], hassEntries: [], livestockEntries: [], teaInputEntries: [], sales: [], production: [], audit: [], members: [],
   };
 }
 
@@ -764,6 +766,8 @@ const ACTION_ROLES: Record<string, Role[]> = {
   'cash.save': ['clerk'], 'payment.save': ['clerk'], 'count.save': ['manager'],
   'expense.save': ['clerk'], 'expense.approve': ['manager'], 'expense.pay': ['clerk'], 'sale.save': ['clerk'],
   'coffee.save': ['clerk'], 'coffee.approve': ['manager'], 'coffee.return': ['manager'], 'coffee.cancel': ['clerk'],
+  'livestock.record': ['clerk'], 'livestock.handover': ['manager'],
+  'livestock.review': ['manager'], 'livestock.receive': ['director'],
   'hass.save': ['clerk'], 'hass.approve': ['manager'], 'hass.return': ['manager'], 'hass.cancel': ['clerk'],
   'teaInput.save': ['clerk'], 'teaInput.approve': ['manager'], 'teaInput.return': ['manager'], 'teaInput.cancel': ['clerk'],
   'food.save': ['clerk'], 'food.approve': ['manager'], 'food.return': ['manager'], 'food.cancel': ['clerk'],
@@ -777,8 +781,8 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
     fail('Your role does not permit this action.');
   }
   // The director may log funding, but cannot act as its recipient or clerk.
-  if (actor.roles.includes('director') && !['person.save', 'member.save', 'transfer.send', 'transfer.resolve'].includes(action.type)) {
-    fail('Director access is read-only except for Mobile Money funding, staff records and account administration.');
+  if (actor.roles.includes('director') && !['person.save', 'member.save', 'transfer.send', 'transfer.resolve', 'livestock.receive'].includes(action.type)) {
+    fail('Director access is read-only except for livestock handovers, Mobile Money funding, staff records and account administration.');
   }
   const actorId = text(actor.id, 'Account ID');
   const actorName = text(actor.name || actor.email, 'Account name');
@@ -792,6 +796,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
   next.foodDailyReports ??= [];
   next.coffeeEntries ??= [];
   next.hassEntries ??= [];
+  next.livestockEntries ??= [];
   next.teaInputEntries ??= [];
   const now = clockTime.toISOString();
   const clock = casualClock(clockTime);
@@ -829,6 +834,93 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
     case 'coffee.approve':
     case 'coffee.return':
     case 'coffee.cancel': { const result = applyCoffeeAction(next, action, actor, clockTime); audit(result.before,result.after); break; }
+    case 'livestock.record':
+    case 'livestock.handover': {
+      const entries = next.livestockEntries;
+      const handover = action.type === 'livestock.handover';
+      const kind = handover ? 'handover' : payload.kind as Movement;
+      if (typeof kind !== 'string' || !Object.hasOwn(movements, kind) || (!handover && kind === 'handover'))
+        fail('Choose a valid livestock entry.');
+      const entry: LivestockEntry = {
+        id: id('livestock'), kind, date: actualDate(payload.date, today), status: 'pending',
+        note: text(payload.note, 'Explanation', ['loss', 'use', 'addition', 'health', 'change'].includes(kind)),
+        recordedAt: now, recordedBy: actorId, recordedName: actorName,
+      };
+      if (kind === 'payment') {
+        const sale = entries.find(e => e.id === payload.saleId && e.kind === 'sale' && e.status === 'approved');
+        if (!sale) fail('Select an approved livestock sale.');
+        if (entry.date < sale.date) fail('Payment cannot precede the sale.');
+        entry.saleId = sale.id;
+        entry.buyer = sale.buyer;
+        entry.product = sale.product;
+      } else if (!handover && !['register', 'health', 'change'].includes(kind)) {
+        const product = payload.product as Product;
+        if (typeof product !== 'string' || !Object.hasOwn(products, product)) fail('Choose a livestock product.');
+        const animal = product === 'birds' || product === 'cattle';
+        if ((kind === 'production' && animal) || (kind === 'addition' && !animal)) fail('Choose the correct stock movement.');
+        entry.product = product;
+        entry.quantity = numeric(payload.quantity, 'Quantity', product === 'milk' ? 3 : 0, kind !== 'production');
+        if (kind === 'sale') {
+          entry.buyer = text(payload.buyer, 'Buyer', true, 100);
+          entry.unitPrice = numeric(payload.unitPrice, 'Unit price', 0, true);
+          entry.total = earning(entry.quantity, entry.unitPrice);
+          if (!entry.total) fail('Sale value must be at least one shilling.');
+        }
+      }
+      if (kind === 'payment' || handover || (kind === 'sale' && payload.amount !== undefined)) {
+        entry.amount = numeric(payload.amount, 'Payment', 0, kind !== 'sale');
+        if (entry.total && entry.amount > entry.total) fail('Payment exceeds the sale value.');
+        if (entry.amount) {
+          if (payload.method !== 'cash' && payload.method !== 'mobile') fail('Choose cash or Mobile Money.');
+          entry.method = payload.method;
+          entry.reference = text(payload.reference, 'Receipt or transaction reference', true, 80);
+          const key = transactionKey(entry.reference);
+          if (!key || entries.some(e => e.status !== 'rejected' && e.reference && transactionKey(e.reference) === key)
+            || (entry.method === 'mobile' && transferReferenceUsed(next, entry.reference)))
+            fail('Use a unique receipt or transaction reference.');
+          if (!handover) {
+            const email = text(payload.managerEmail, 'Receiving manager').toLowerCase();
+            const manager = receivingManagers(next).find(m => m.email.toLowerCase() === email);
+            if (!manager || manager.authUserId === actorId || email === actor.email.toLowerCase())
+              fail('Select another active manager to confirm the payment.');
+            entry.managerId = manager.authUserId || email;
+            entry.managerName = manager.name;
+          }
+        }
+      }
+      prepareAnimal(entries, entry, payload);
+      entries.push(entry);
+      checkAnimals(entries, entry);
+      checkAvailability(entries, entry);
+      livestockSummary(entries);
+      audit(null, entry);
+      break;
+    }
+    case 'livestock.review':
+    case 'livestock.receive': {
+      const entries = next.livestockEntries;
+      const entry = entries.find(e => e.id === payload.id);
+      if (!entry || entry.status !== 'pending') fail('This entry is no longer awaiting review.');
+      if ((entry.kind === 'handover') !== (action.type === 'livestock.receive') || !canReview(entry, actor))
+        fail('You cannot confirm this livestock entry.');
+      const before = { ...entry };
+      if (payload.decision === 'reject') {
+        entry.status = 'rejected';
+        entry.reason = text(payload.reason, 'Reason for rejection');
+      } else if (payload.decision === 'approve') {
+        entry.status = 'approved';
+      } else fail('Choose whether to approve or reject the entry.');
+      entry.reviewedBy = actorId;
+      entry.reviewedName = actorName;
+      entry.reviewedAt = now;
+      if (entry.status === 'approved') {
+        checkAnimals(entries, entry);
+        checkAvailability(entries, entry);
+      }
+      livestockSummary(entries);
+      audit(before, entry);
+      break;
+    }
     case 'hass.save':
     case 'hass.approve':
     case 'hass.return':

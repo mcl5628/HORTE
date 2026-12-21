@@ -1,0 +1,133 @@
+import type { Actor } from './types';
+import type { AnimalProfile, Stage, Session } from './animals';
+
+export const products = { milk: 'Milk', eggs: 'Eggs', birds: 'Chickens', cattle: 'Cattle' };
+export type Product = keyof typeof products;
+export const movements = {
+  register: 'Registration', change: 'Classification change', health: 'Health event',
+  opening: 'Opening stock', addition: 'Animal intake', production: 'Production',
+  use: 'Estate use', loss: 'Loss', sale: 'Sale', payment: 'Buyer payment', handover: 'Director handover',
+};
+export type Movement = keyof typeof movements;
+
+export interface LivestockEntry {
+  id: string;
+  kind: Movement;
+  date: string;
+  note: string;
+  recordedBy: string;
+  recordedName: string;
+  recordedAt: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedBy?: string;
+  reviewedName?: string;
+  reviewedAt?: string;
+  reason?: string;
+  product?: Product;
+  profile?: AnimalProfile;
+  animalId?: string;
+  animalLabel?: string;
+  stage?: Stage;
+  session?: Session;
+  quantity?: number;
+  buyer?: string;
+  unitPrice?: number;
+  total?: number;
+  saleId?: string;
+  amount?: number;
+  method?: 'cash' | 'mobile';
+  reference?: string;
+  managerId?: string;
+  managerName?: string;
+}
+
+export function canReview(entry: LivestockEntry, actor: Actor) {
+  if (entry.status !== 'pending' || entry.recordedBy === actor.id) return false;
+  if (entry.kind === 'handover') return actor.roles.includes('director');
+  return actor.roles.includes('manager') && !actor.roles.includes('director') &&
+    (!entry.managerId || entry.managerId === actor.id || entry.managerId === actor.email.toLowerCase());
+}
+
+function add(a: number, b: number) {
+  const sum = a + b;
+  if (!Number.isSafeInteger(sum)) throw new Error('Livestock balance is too large to record safely.');
+  return sum;
+}
+
+function movement(entry: LivestockEntry) {
+  const units = Math.round((entry.quantity || 0) * (entry.product === 'milk' ? 1000 : 1));
+  return ['sale', 'use', 'loss'].includes(entry.kind) ? -units : units;
+}
+
+// Reserve outgoing stock and handovers even while pending. Unconfirmed receipts
+// cannot finance handovers. A backdated entry must leave every day in balance.
+export function checkAvailability(entries: LivestockEntry[], item: LivestockEntry) {
+  if (item.kind === 'payment') return;
+  const daily = new Map<string, number>();
+  for (const e of entries) {
+    if (e.status === 'rejected') continue;
+    let delta = 0;
+    if (item.kind === 'handover') {
+      if (e.kind === 'handover' && e.recordedBy === item.recordedBy) delta = -e.amount!;
+      else if (e.status === 'approved' && e.reviewedBy === item.recordedBy) delta = e.amount || 0;
+    } else if (item.product && e.product === item.product && e.quantity) {
+      if (e.kind === 'opening' && e.id !== item.id && (item.kind === 'opening' || item.date < e.date))
+        throw new Error('Opening stock must come first and can only be entered once per product.');
+      if (item.kind === 'opening' && e.date < item.date) throw new Error('Opening stock must come first.');
+      delta = movement(e);
+      if (delta > 0 && e.status !== 'approved') continue;
+    }
+    daily.set(e.date, add(daily.get(e.date) || 0, delta));
+  }
+  let available = 0;
+  for (const date of [...daily.keys()].sort()) {
+    available = add(available, daily.get(date)!);
+    if (available < 0) throw new Error(item.kind === 'handover'
+      ? 'This exceeds your confirmed proceeds available on ' + date + '. Check pending handovers.'
+      : 'Insufficient approved stock on ' + date + '. Check pending sales, usage and losses.');
+  }
+}
+
+export function livestockSummary(entries: LivestockEntry[] = []) {
+  const stock = { milk: 0, eggs: 0, birds: 0, cattle: 0 };
+  const payments = new Map<string, { confirmed: number; pending: number }>();
+  const holders = new Map<string, { name: string; held: number; pending: number }>();
+  let sold = 0, collected = 0, awaiting = 0, handedOver = 0, pendingHandover = 0;
+  for (const e of entries) {
+    if (e.status === 'rejected') continue;
+    const approved = e.status === 'approved';
+    if (approved && e.product) stock[e.product] = add(stock[e.product], movement(e));
+    if (approved && e.kind === 'sale') sold = add(sold, e.total!);
+    if (!e.amount) continue;
+    const outgoing = e.kind === 'handover';
+    if (!outgoing) {
+      const key = e.saleId || e.id;
+      const payment = payments.get(key) || { confirmed: 0, pending: 0 };
+      if (approved) {
+        collected = add(collected, e.amount);
+        payment.confirmed = add(payment.confirmed, e.amount);
+      } else {
+        awaiting = add(awaiting, e.amount);
+        payment.pending = add(payment.pending, e.amount);
+      }
+      payments.set(key, payment);
+      if (!approved) continue;
+    } else if (approved) handedOver = add(handedOver, e.amount);
+    else pendingHandover = add(pendingHandover, e.amount);
+    const id = outgoing ? e.recordedBy : e.reviewedBy!;
+    const holder = holders.get(id) || { name: outgoing ? e.recordedName : e.reviewedName!, held: 0, pending: 0 };
+    if (!approved) holder.pending = add(holder.pending, e.amount);
+    else holder.held = add(holder.held, outgoing ? -e.amount : e.amount);
+    holders.set(id, holder);
+  }
+  stock.milk /= 1000;
+  let due = 0;
+  const sales = entries.filter(e => e.kind === 'sale' && e.status === 'approved').map(sale => {
+    const { confirmed = 0, pending = 0 } = payments.get(sale.id) || {};
+    const balance = sale.total! - confirmed - pending;
+    if (balance < 0) throw new Error('Payment exceeds the sale balance. Check pending payments.');
+    due = add(due, balance);
+    return { sale, confirmed, pending, balance };
+  });
+  return { stock, sales, holders, sold, collected, awaiting, due, handedOver, pendingHandover, held: collected - handedOver };
+}

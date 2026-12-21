@@ -9,7 +9,7 @@ import type { Action, Actor, EstateState } from './types';
 export { identity } from './auth';
 export { ApiError, response, failure, checkOrigin } from './http';
 type StateRow = { id: string; owner_id: string; revision: number; last_write_id: string };
-const collections = ['people', 'attendance', 'weighings', 'rates', 'deliveries', 'dailyPluckingReports', 'morningPluckerMarks', 'morningPluckerReports', 'receipts', 'weeks', 'cash', 'payments', 'counts', 'expenses', 'foodEntries', 'foodDailyReports', 'coffeeEntries', 'hassEntries', 'teaInputEntries', 'sales', 'production', 'audit', 'members'] as const;
+const collections = ['people', 'attendance', 'weighings', 'rates', 'deliveries', 'dailyPluckingReports', 'morningPluckerMarks', 'morningPluckerReports', 'receipts', 'weeks', 'cash', 'payments', 'counts', 'expenses', 'foodEntries', 'foodDailyReports', 'coffeeEntries', 'hassEntries', 'livestockEntries', 'teaInputEntries', 'sales', 'production', 'audit', 'members'] as const;
 const recordKey = (collection: string, record: Record<string, unknown>) => String(collection === 'weeks' ? record.weekStart : collection === 'members' ? String(record.email).toLowerCase() : record.id);
 const canonical = (value: unknown): string => JSON.stringify(value, (_, entry) => entry && typeof entry === 'object' && !Array.isArray(entry) ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]])) : entry);
 type RecordedOperation = { id: string; actor_id: string; action_type: string; payload_json: string };

@@ -152,6 +152,25 @@ async function fixture(t: TestContext) {
   db.seed('people', 'manager-person', { id: 'manager-person', workerNo: 'S-001', name: 'Cash Custodian', kind: 'staff', team: 'tea_casuals', staffRole: 'manager', active: true });
   return db;
 }
+test('livestock approvals survive reopening and stay out of supervisor responses', async t => {
+  const db = await fixture(t);
+  const date = (await read(clerk)).body.actor.today!;
+  const payload = { date, kind: 'register', product: 'cattle', code: 'UG-25', name: 'Bella', stage: 'milking', count: 1, source: 'opening' };
+  const response = await save(clerk, { type: 'livestock.record', payload }, db.revision());
+  assert.equal(response.status, 200);
+  const id = response.body.state.livestockEntries![0].id;
+  const review = { type: 'livestock.review', payload: { id, decision: 'approve' } };
+  assert.equal((await save(manager, review, db.revision())).status, 200);
+  assert.equal((await save(manager, review, db.revision())).status, 400);
+  const milk = { date, kind:'production', product:'milk', animalId:id, session:'morning', quantity:4.5 };
+  assert.equal((await save(clerk, { type:'livestock.record', payload:milk }, db.revision())).status, 200);
+  assert.equal((await save(clerk, { type:'livestock.record', payload:milk }, db.revision())).status, 400);
+  closeDatabase(db.directory);
+  const saved = (await read(owner)).body.state.livestockEntries!;
+  assert.equal(saved.find(e => e.id === id)?.reviewedBy, manager.id);
+  assert.equal(saved.find(e => e.animalId === id)?.quantity, 4.5);
+  assert.deepEqual((await read(supervisor)).body.state.livestockEntries, []);
+});
 test('only the manager saves a working week and supervisors can see the schedule without payroll details', async t => {
   const db = await fixture(t);
   const weekStart = addDays(mondayOf((await read(manager)).body.actor.today!), 7);
