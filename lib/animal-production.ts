@@ -1,5 +1,5 @@
 import type { LivestockEntry } from './livestock';
-import { animalRegister, productive, type Species, type Session } from './animals';
+import { animalRegister, eggIntervals, productive, type Species, type Session } from './animals';
 import { addDays } from './format';
 
 type Sessions = Partial<Record<Session, LivestockEntry>>;
@@ -18,7 +18,11 @@ export function approvedValue(e?: LivestockEntry) {
   return e?.status === 'approved' ? e.quantity! : null;
 }
 export function dayTotal(row: Sessions, species: Species) {
-  if (species === 'birds') return approvedValue(row.daily);
+  if (species === 'birds') {
+    if (row.daily) return approvedValue(row.daily);
+    const counts = eggIntervals.map(s => approvedValue(row[s])).filter(n => n !== null);
+    return counts.length ? counts.reduce((sum, count) => sum + count, 0) : null;
+  }
   const am = approvedValue(row.morning), pm = approvedValue(row.evening);
   return am == null || pm == null ? null : Math.round((am + pm) * 1000) / 1000;
 }
@@ -42,7 +46,7 @@ export function curveData(entries: LivestockEntry[], species: Species, start: st
     for (const a of roster) {
       const session = sessions(date,a.id);
       const value = dayTotal(session,species);
-      if (session.daily || session.morning || session.evening) expected.add(a.id);
+      if (Object.keys(session).length) expected.add(a.id);
       if (!expected.has(a.id)) continue;
       producers.add(a.id);
       values[a.id] = value;

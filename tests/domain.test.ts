@@ -440,20 +440,21 @@ test('server-side roles reject combined director or owner accounts', () => {
   assert.throws(() => act(base(), 'rate.save', ratePayload, combined), /director|role does not permit/i);
 });
 
-test('membership changes require a director and cannot remove the last active director', () => {
+test('only the owner assigns one manager and one clerk and can replace suspended staff', () => {
   let state = base();
-  state.members = [{ email: director.email, name: director.name, roles: ['director'], active: true }];
-  const ordinaryDirector = { ...director, isOwner: false };
-  const member = { email: director.email, name: director.name, roles: ['clerk'], active: true };
-  assert.throws(() => act(state, 'member.save', member, manager), /role does not permit/);
-  assert.throws(() => act(state, 'member.save', member, ordinaryDirector), /at least one active director/);
-  assert.throws(() => act(state, 'member.save', { email: 'supervisor@horte.test', name: 'Supervisor', roles: ['supervisor'], active: true }, director), /Assign a team/);
-  state = act(state, 'member.save', { email: 'SECOND@horte.test', name: 'Second Director', roles: ['director'], active: true }, director);
-  assert.throws(() => act(state, 'member.save', member, director), /owner must retain active director/);
-  assert.throws(() => act(state, 'member.save', { ...member, roles: ['director'], active: false }, director), /owner must retain active director/);
-  state = act(state, 'member.save', member, ordinaryDirector);
-  assert.equal(state.members.find(entry => entry.email === 'second@horte.test')?.roles[0], 'director');
-  assert.deepEqual(state.members.find(entry => entry.email === director.email)?.roles, ['clerk']);
+  const save = (email:string,roles:string[], active=true, who=director) => act(state,'member.save',{email,name:'Staff',roles,active},who);
+  assert.throws(() => save('a@test.com',['clerk'],true,manager), /role does not permit/);
+  assert.throws(() => save('a@test.com',['clerk'],true,{...director,isOwner:false}), /owner/);
+  for (const roles of [['director'],['manager','clerk'],['supervisor'],[]])
+    assert.throws(() => save('a@test.com',roles), /one account role/);
+  assert.throws(() => save(director.email,['clerk'],false), /owner must retain/);
+  state = save('a@test.com',['clerk']);
+  assert.throws(() => save('b@test.com',['clerk']),/already exists/);
+  state = save('m@test.com',['manager']);
+  assert.throws(() => save('a@test.com',['manager']), /Suspend/);
+  state = save('a@test.com',['clerk'],false);
+  state = save('b@test.com',['clerk']);
+  assert.equal(state.members.find(m=>m.email==='a@test.com')?.active,false);
 });
 
 test('successful mutations preserve the input and audit who changed which data', () => {

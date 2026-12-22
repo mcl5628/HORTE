@@ -1,8 +1,46 @@
 import type { Actor } from './types';
 import type { AnimalProfile, Stage, Session } from './animals';
+import { EGGS_PER_TRAY } from './eggs';
 
 export const products = { milk: 'Milk', eggs: 'Eggs', birds: 'Chickens', cattle: 'Cattle' };
 export type Product = keyof typeof products;
+export const livestockUnits = { milk: 'litre', eggs: 'tray', birds: 'bird', cattle: 'head' };
+
+export interface LivestockPrice {
+  id: string;
+  product: Product;
+  animalId?: string;
+  animalLabel?: string;
+  effectiveFrom: string;
+  unitPrice: number | null; // A null override restores the product price.
+  priceUnit?: 'tray'; // Older egg prices were stored per individual egg.
+  sequence: number;
+  recordedAt: string;
+  recordedBy: string;
+  recordedName: string;
+  note: string;
+}
+
+export function priceOrder(a: LivestockPrice, b: LivestockPrice) {
+  return b.effectiveFrom.localeCompare(a.effectiveFrom) || b.sequence - a.sequence;
+}
+
+// A registered animal or batch can have a specific price until the manager
+// explicitly restores the product price. Same-day changes use publication order.
+export function sellingPrice(prices: LivestockPrice[] = [], product: Product, day: string, animalId?: string) {
+  let standard: LivestockPrice | undefined, special: LivestockPrice | undefined;
+  for (const price of prices) {
+    if (price.product !== product || price.effectiveFrom > day) continue;
+    if (!price.animalId) {
+      if (!standard || priceOrder(price, standard) < 0) standard = price;
+    } else if (price.animalId === animalId && (!special || priceOrder(price, special) < 0)) special = price;
+  }
+  const current = special?.unitPrice != null ? special : standard;
+  if (current?.product === 'eggs' && !current.priceUnit && current.unitPrice != null) {
+    return { ...current, unitPrice: current.unitPrice * EGGS_PER_TRAY, priceUnit: 'tray' as const };
+  }
+  return current;
+}
 export const movements = {
   register: 'Registration', change: 'Classification change', health: 'Health event',
   opening: 'Opening stock', addition: 'Animal intake', production: 'Production',
@@ -32,6 +70,8 @@ export interface LivestockEntry {
   quantity?: number;
   buyer?: string;
   unitPrice?: number;
+  priceUnit?: 'tray';
+  priceId?: string;
   total?: number;
   saleId?: string;
   amount?: number;

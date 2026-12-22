@@ -1,0 +1,204 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { applyAction, emptyState, availableRequisitionExpenses } from '../lib/domain';
+import { feedBalances } from '../lib/feed';
+import { previousWeekDrafts } from '../lib/drafts';
+import { buildAttention } from '../lib/attention';
+import type { Actor, Role } from '../lib/types';
+
+const date = '2026-12-22', now = new Date(date + 'T07:00:00Z');
+const user = (role: Role): Actor => ({ id: role, name: role, roles: [role], email: role + '@example.test', today: date });
+const clerk = user('clerk'), manager = user('manager'), director = user('director');
+const bag = { group: 'poultry', product: 'Layers mash', unit: 'bag', kgPerBag: 50, quantity: 2, price: 90000 };
+const loose = { group: 'cattle', product: 'Silage', unit: 'kg', quantity: 12.345, price: 1100 };
+const purchase = { date, kind: 'purchase', lines: [bag, loose], supplier: 'Mill', reference: 'A-12' };
+function store() {
+  let state = emptyState();
+  function act(actor: Actor, type: string, payload: Record<string, unknown>) {
+    state = applyAction(state, { type, payload }, actor, now);
+  }
+  function target() {
+    const entry = state.feedEntries!.at(-1)!;
+    return { id: entry.id, expectedVersion: entry.version };
+  }
+  return { act, target, read: () => state, balances: () => feedBalances(state, date) };
+}
+
+test('one delivery creates one approved unpaid invoice only on independent approval', () => {
+  const { act, target, read, balances } = store();
+  assert.throws(() => act(manager, 'feed.save', purchase));
+  assert.throws(() => act(director, 'feed.save', purchase));
+  act(clerk, 'feed.save', { ...purchase, total: 1, status: 'approved' });
+  assert.deepEqual(balances(), []);
+  assert.equal(read().expenses.length, 0);
+  assert.ok(buildAttention(read(), manager, now).some(i => i.target?.recordId === target().id));
+  assert.throws(() => act(clerk, 'feed.approve', target()));
+  assert.throws(() => act({ ...manager, id: clerk.id }, 'feed.approve', target()), /different manager/);
+  act(manager, 'feed.approve', target());
+  assert.deepEqual(balances().map(b => b.availableKg), [100, 12.345]);
+  const [invoice] = read().expenses;
+  assert.equal(invoice.id, read().feedEntries![0].expenseId);
+  assert.equal(invoice.paid, 0);
+  assert.equal(invoice.amount, 193580);
+  assert.equal(invoice.approvedBy, manager.id);
+  assert.deepEqual(availableRequisitionExpenses(read(), '2026-12-21', date, now), [invoice]);
+  for (const type of ['feed.approve','feed.return']) assert.throws(() => act(manager, type, target()), /closed/);
+  assert.throws(() => act(clerk, 'feed.cancel', target()), /closed/);
+  assert.equal(read().expenses.length, 1);
+  assert.deepEqual(read().foodEntries, []);
+  assert.deepEqual(read().teaInputEntries, []);
+  assert.deepEqual(read().livestockEntries, []);
+});
+
+test('stock keeps expired quantities separate and flags reorder and approaching expiry', () => {
+  const { act, target, balances, read } = store();
+  const opening = { date: '2026-12-18', kind: 'opening', lines: [{ ...bag, expiry: '2026-12-21', reorderKg: 120 }] };
+  act(clerk, 'feed.save', opening);
+  act(manager, 'feed.approve', target());
+  assert.equal(read().expenses.length, 0);
+  assert.throws(() => act(clerk, 'feed.save', opening), /opening/);
+  act(clerk, 'feed.save', { ...purchase, lines: [{ ...bag, product: ' layers   mash ', expiry: '2026-12-30' }] });
+  act(manager, 'feed.approve', target());
+  const [row] = balances();
+  assert.equal(balances().length, 1);
+  assert.equal(row.physicalKg, 200);
+  assert.equal(row.expiringKg, 100);
+  assert.equal(row.expiredKg, 100);
+  assert.equal(row.availableKg, 100);
+  assert.ok(row.low);
+  assert.ok(buildAttention(read(), director, now).some(i => i.id.startsWith('feed-stock:')));
+});
+
+test('duplicate invoice is blocked across both registers and after approval', () => {
+  const { act, target } = store();
+  const invoice = { date, category: 'inputs', crop: 'shared', supplier: ' MILL ', reference: 'a 12', amount: 1234, description: 'Feed' };
+  act(clerk, 'feed.save', purchase);
+  assert.throws(() => act(clerk, 'feed.save', { ...purchase, reference: 'A12' }), /already/);
+  assert.throws(() => act(clerk, 'expense.save', invoice), /already/);
+  act(manager, 'feed.approve', target());
+  assert.throws(() => act(clerk, 'expense.save', invoice), /already/);
+  const second = store();
+  second.act(clerk, 'expense.save', invoice);
+  assert.throws(() => second.act(clerk, 'feed.save', purchase), /already/);
+});
+
+test('returns, stale versions and cancelled entries never inflate stock or expenses', () => {
+  const { act, target, read, balances } = store();
+  const draft = { ...purchase, date: '2026-12-16' };
+  act(clerk, 'feed.save', draft);
+  const first = target();
+  assert.throws(() => act(manager, 'feed.return', first), /Reason/);
+  act(manager, 'feed.return', { ...first, reason: 'Wrong bag size' });
+  assert.ok(previousWeekDrafts(read(), clerk, now).some(i => i.kind === 'feed'));
+  assert.ok(buildAttention(read(), clerk, now).some(i => i.target?.recordId === first.id));
+  assert.throws(() => act(manager, 'feed.approve', target()));
+  assert.throws(() => act(clerk, 'feed.save', { ...purchase, ...target() }));
+  act(clerk, 'feed.save', { ...draft, ...target(), lines: [loose] });
+  assert.throws(() => act(manager, 'feed.approve', first), /changed/);
+  act(clerk, 'feed.cancel', { ...target(), reason: 'Supplier withdrew invoice' });
+  assert.equal(balances().length, 0);
+  assert.equal(read().expenses.length, 0);
+  act(clerk, 'feed.save', purchase);
+});
+
+test('book-only items cannot be submitted or approved, and historical lines stay out of feed balances', () => {
+  const { act, target, read, balances } = store();
+  for (const group of ['ingredient', 'medication', 'mixing']) {
+    assert.throws(() => act(clerk, 'feed.save', { ...purchase, lines: [{ ...loose, group }] }), /feed group/);
+  }
+  act(clerk, 'feed.save', purchase);
+  const old = read().feedEntries![0];
+  old.lines[1].group = 'ingredient';
+  assert.throws(() => act(manager, 'feed.approve', target()), /correction/);
+  assert.equal(read().expenses.length, 0);
+  old.status = 'approved';
+  assert.deepEqual(balances().map(b => b.product), ['Layers mash']);
+  assert.equal(old.lines.length, 2);
+});
+
+test('invalid dates, quantities, weights, group, supplier and prices are rejected', () => {
+  const { act } = store();
+  for (const fields of [{ date: '2027-01-01' }, { supplier: '' }, { reference: '-' }, { lines: [] }])
+    assert.throws(() => act(clerk, 'feed.save', { ...purchase, ...fields }));
+  for (const fields of [{ quantity: 1.5 }, { quantity: 0 }, { kgPerBag: -1 }, { price: 0 }, { price: 1.5 },
+    { expiry: '2026-02-30' }, { expiry: '2026-12-21' }, { group: 'tea' }, { product: ' ' }, { unit: 'kg', quantity: 0.0001 }])
+    assert.throws(() => act(clerk, 'feed.save', { ...purchase, lines: [{ ...bag, ...fields }] }));
+});
+
+const mash = { group: 'poultry', product: 'Layers mash', quantity: 1.125, unit: 'kg' };
+const feeding = { kind: 'feeding', session: 'morning', date, lines: [mash] };
+function stocked(lines: object[] = [bag, loose]) {
+  const farm = store();
+  farm.act(clerk, 'feed.save', { kind: 'opening', date: '2026-12-19', lines });
+  farm.act(manager, 'feed.approve', farm.target());
+  return farm;
+}
+
+test('three feeding sessions debit approved kilograms once per group and product without charges', () => {
+  const { act, target, read, balances } = stocked();
+  for (const session of ['morning', 'afternoon', 'evening']) {
+    const before = balances();
+    act(clerk, 'feed.save', { ...feeding, session, lines: [mash, { ...loose, quantity: 0.1 }] });
+    assert.deepEqual(balances(), before);
+    assert.equal(read().feedEntries!.at(-1)?.total, 0);
+    act(manager, 'feed.approve', target());
+    assert.throws(() => act(manager, 'feed.approve', target()), /closed/);
+    assert.throws(() => act(clerk, 'feed.save', { ...feeding, session }), /already/);
+  }
+  assert.deepEqual(balances().map(b => b.availableKg), [96.625, 12.045]);
+  assert.equal(read().expenses.length, 0);
+  assert.equal(read().feedEntries![0].lines[0].kg, 100);
+  assert.deepEqual(feedBalances(read(), '2026-12-21').map(b => b.availableKg), [100, 12.345]);
+});
+
+test('feeding uses earliest expiry first, skips expired lots, and preserves reorder levels', () => {
+  const { act, target, read, balances } = stocked([
+    { ...mash, quantity: 7, expiry: '2027-02-01' },
+    { ...mash, quantity: 3, expiry: '2026-12-21', reorderKg: 6 },
+    { ...mash, quantity: 10, expiry: '2026-12-19' },
+  ]);
+  act(clerk, 'feed.save', { ...feeding, date: '2026-12-21', lines: [{ ...mash, quantity: 4 }] });
+  act(manager, 'feed.approve', target());
+  const [row] = balances();
+  assert.equal(row.physicalKg, 16);
+  assert.equal(row.expiredKg, 10);
+  assert.equal(row.availableKg, 6);
+  assert.equal(row.nextExpiry, '2027-02-01');
+  assert.ok(row.low);
+  assert.ok(buildAttention(read(), clerk, now).some(i => i.id.startsWith('feed-stock:')));
+  assert.throws(() => act(clerk, 'feed.save', { ...feeding, lines: [{ ...mash, quantity: 6.001 }] }), /Insufficient/);
+  act(clerk, 'feed.save', { ...feeding, lines: [{ ...mash, quantity: 6 }] });
+  act(manager, 'feed.approve', target());
+  assert.equal(balances()[0].nextExpiry, undefined);
+  assert.equal(balances()[0].availableKg, 0);
+});
+
+test('approval rechecks competing drafts and earlier feedings cannot overdraw later approved stock', () => {
+  const { act, target, read, balances } = stocked([{ ...mash, quantity: 2 }]);
+  act(clerk, 'feed.save', feeding);
+  const morning = target();
+  act(clerk, 'feed.save', { ...feeding, session: 'evening' });
+  act(manager, 'feed.approve', target());
+  assert.throws(() => act(manager, 'feed.approve', morning), /Insufficient/);
+  act(manager, 'feed.return', { ...morning, reason: 'Check quantity' });
+  assert.equal(balances()[0].availableKg, 0.875);
+  assert.throws(() => act(clerk, 'feed.save', { ...feeding, date: '2026-12-20' }), /2026-12-22/);
+  assert.throws(() => act(clerk, 'feed.save', { ...feeding, date: '2026-12-18' }), /Insufficient/);
+  const version = read().feedEntries!.find(e => e.id === morning.id)!.version;
+  act(clerk, 'feed.save', { ...feeding, id: morning.id, expectedVersion: version, lines: [{ ...mash, quantity: 0.875 }] });
+  const revised = read().feedEntries!.find(e => e.id === morning.id)!;
+  act(clerk, 'feed.cancel', { id: morning.id, expectedVersion: revised.version, reason: 'Book corrected' });
+  assert.equal(balances()[0].availableKg, 0.875);
+});
+
+test('feeding validates sessions, products, units, dates, duplicate lines and pending deliveries', () => {
+  const { act } = stocked([bag]);
+  for (const changes of [{ session: undefined }, { session: 'night' }, { date: '2026-12-23' }, { lines: [bag] },
+    { lines: [mash, { ...mash, product: ' layers   mash' }] }, { lines: [{ ...mash, quantity: 0 }] },
+    { lines: [{ ...mash, group: 'cattle' }] }, { lines: [{ ...mash, product: 'Missing' }] }])
+    assert.throws(() => act(clerk, 'feed.save', { ...feeding, ...changes }));
+  act(clerk, 'feed.save', purchase);
+  assert.throws(() => act(clerk, 'feed.save', { ...feeding, lines: [loose] }), /Insufficient/);
+  act(clerk, 'feed.save', feeding);
+  assert.throws(() => act(clerk, 'feed.save', feeding), /already/);
+});

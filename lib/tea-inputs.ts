@@ -87,7 +87,7 @@ function readFields(value: unknown): Crop[] {
 // records have no link and are intentionally left in their original crop reports.
 export function cropMovement(entry: CoffeeEntry | HassEntry, field: 'coffee' | 'hass'): TeaInputEntry {
   if (entry.kind !== 'input' || !entry.stockLinked || !TEA_INPUT_CATEGORIES.some((c) => c === entry.inputCategory))
-    fail('Ask the clerk to edit this entry and select an approved product from Inputs first.');
+    fail('Ask the clerk to edit this entry and select an approved product from Store first.');
   return {
     ...entry,
     field,

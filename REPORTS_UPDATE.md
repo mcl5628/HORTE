@@ -15,7 +15,7 @@ Reports opens on the current month through today in Uganda. Select Today, This w
 
 Choose **Print / Save PDF**. The layout is designed for A4 portrait. It shows the period, the time HORTE read the records, the logo and the existing estate seal. Long stock tables continue onto additional pages. Browser headers and footers can be turned off in the print dialog.
 
-All roles have read-only access to Reports. The director, manager and clerk see the estate summary and can open the existing monthly CSV downloads. The downloads have their own month selector. Supervisors see an attendance summary for their assigned team. Tea plucker supervisors see completed leaf figures. Supervisor reports exclude estate finances and other teams.
+The director, manager and clerk have read-only access to Reports. They see the estate summary and can open the existing monthly CSV downloads. The downloads have their own month selector. Supervisors use paper books and have no sign-in access.
 
 ## How to read the totals
 

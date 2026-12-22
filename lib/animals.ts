@@ -12,7 +12,12 @@ export const birdStages = {
 export const stages = { ...cattleStages, ...birdStages };
 export type Stage = keyof typeof stages;
 export type Species = 'cattle' | 'birds';
-export type Session = 'morning' | 'evening' | 'daily';
+export const eggIntervals = ['morning', 'afternoon', 'evening'] as const;
+export type EggInterval = typeof eggIntervals[number];
+export type Session = EggInterval | 'daily';
+export const sessionNames: Record<Session, string> = {
+  morning: 'Morning', afternoon: 'Afternoon', evening: 'Evening', daily: 'Daily eggs',
+};
 export type Sex = 'Female' | 'Male' | 'Mixed' | 'Unknown';
 export interface AnimalProfile {
   code: string;
@@ -134,10 +139,16 @@ export function prepareAnimal(entries: LivestockEntry[], e: LivestockEntry, p: R
     const milk = e.product === 'milk';
     if (animal.stage !== (milk ? 'milking' : 'layer')) throw Error('Select a milking cow or laying batch.');
     if (milk && p.session !== 'morning' && p.session !== 'evening') throw Error('Choose morning or evening.');
-    e.session = milk ? p.session as Session : 'daily';
+    // Older clients submitted one daily egg count, sometimes without a session.
+    // A daily count covers every interval for that batch and date.
+    const session = p.session === undefined ? 'daily' : p.session;
+    if (!milk && session !== 'daily' && !eggIntervals.some(interval => interval === session))
+      throw Error('Choose morning, afternoon or evening for this egg collection.');
+    e.session = session as Session;
     if (e.quantity === 0 && !e.note) throw Error('Explain zero production.');
-    if (entries.some(item => item.status !== 'rejected' && item.animalId === animal.id &&
-      item.date === e.date && item.session === e.session)) throw Error('This production session is already recorded.');
+    if (entries.some(item => item.kind === 'production' && item.status !== 'rejected' && item.animalId === animal.id &&
+      item.date === e.date && (item.session === e.session || (!milk && (item.session === 'daily' || e.session === 'daily')))))
+      throw Error('This production session is already recorded.');
   }
   if (e.kind === 'change') {
     const stage = readStage(p.stage, animal.species);

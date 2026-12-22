@@ -1,6 +1,7 @@
 import type { AuthUser } from './auth';
 import { ApiError } from './http';
 import { supabasePool } from './supabase-db';
+import type { AccountHistory } from './account-access';
 
 export type Change = { collection: string; id: string; data: unknown };
 type Operation = { id: string; actor_id: string; action_type: string; payload_json: string };
@@ -14,11 +15,46 @@ const allowed = `(s.owner_id = $1 or exists (
   select 1 from horte.estate_records m where m.collection = 'members' and m.record_id = $2
     and (m.data_json::jsonb->>'active') = 'true'
     and coalesce(m.data_json::jsonb->>'authUserId', $1) = $1
+    and (m.data_json::jsonb->'roles') in ('["manager"]'::jsonb, '["clerk"]'::jsonb)
+    and not exists (select 1 from horte.estate_records other
+      where other.collection='members' and other.record_id <> m.record_id
+      and other.data_json::jsonb->>'active'='true'
+      and other.data_json::jsonb->'roles' = m.data_json::jsonb->'roles')
+    and not exists (select 1 from horte.estate_records a where a.collection='__account'
+      and a.record_id=m.record_id and a.data_json::jsonb->>'userId' <> $1)
 ))`;
 
 export async function checkOnlineAccess(user: AuthUser) {
-  const rows = await query("select 1 from horte.estate_state s where s.id = 'horte' and " + allowed, [user.id, user.email]);
+  const rows = await query("select 1 from horte.estate_state s where s.id = 'horte' and " + allowed + `
+    and (s.owner_id=$1 or not exists (select 1 from horte.estate_records m
+    where m.collection='members' and m.record_id=$2 and (m.data_json::jsonb->>'accessSince')::bigint > $3))`,
+    [user.id, user.email,user.signedInAt ?? Date.now()]);
   if (!rows.length) throw new ApiError('This account has no active estate role. Contact the director.', 403);
+}
+
+// Sign-ins have their own small history so they do not invalidate an estate
+// revision being edited. Never save a password, email token or session here.
+export async function accountEvent(user: AuthUser, event: 'login' | 'invite', actorId: string) {
+  const rows = await query(`insert into horte.estate_records as existing (collection,record_id,data_json)
+    select '__account', $2, jsonb_build_object('userId',$1::text,'email',$2::text,
+      'logins',case when $3='login' then jsonb_build_array(now()) else '[]'::jsonb end,
+      'invitedAt',case when $3='invite' then now() end,
+      'invitedBy',case when $3='invite' then $4::text end)::text
+    from horte.estate_state s where s.id='horte' and ` + allowed + `
+    on conflict (collection,record_id) do update set data_json =
+      case when $3='login' then jsonb_set(existing.data_json::jsonb,'{logins}',
+        (jsonb_build_array(now()) || (existing.data_json::jsonb->'logins')) - 10)::text
+      else (existing.data_json::jsonb || jsonb_build_object('invitedAt',now(),'invitedBy',$4::text))::text end
+    where existing.data_json::jsonb->>'userId'=$1 returning record_id`, [user.id,user.email,event,actorId]);
+  if (!rows.length) throw new ApiError('Account access changed. Contact the director.',403);
+}
+
+export async function accountHistory() {
+  const rows = await query<{data_json:string}>("select data_json from horte.estate_records where collection='__account'", []);
+  return rows.map(({data_json}) => {
+    const {email, logins, invitedAt} = JSON.parse(data_json) as AccountHistory;
+    return {email, logins, invitedAt};
+  });
 }
 
 export async function onlineSnapshot(user: AuthUser) {
@@ -29,7 +65,7 @@ export async function onlineSnapshot(user: AuthUser) {
   }>(`select s.owner_id, s.revision, p.weekly_casual_start::text, p.weekly_plucker_start::text,
       r.collection, r.record_id, r.data_json from horte.estate_state s
     join horte.estate_policy p on p.id = s.id
-    left join horte.estate_records r on true
+    left join horte.estate_records r on r.collection <> '__account'
     where s.id = 'horte' and ` + allowed, [user.id, user.email]);
   if (!rows.length) throw new ApiError('This account has no active estate role. Contact the director.', 403);
   const {owner_id, revision, weekly_casual_start, weekly_plucker_start} = rows[0];

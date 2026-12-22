@@ -179,7 +179,7 @@ export function farmReport(state: EstateState, actor: Actor, from: string, to: s
       expenses: a.expenses.awaitingCount,
       coffee: pending(state.coffeeEntries || []),
       hass: pending(state.hassEntries || []),
-      storeAndTea: pending(state.teaInputEntries || []),
+      storeAndTea: pending(state.teaInputEntries || []) + pending(state.feedEntries || []),
       food: food.pendingCount + food.returnedCount + pending(state.foodDailyReports || []),
     },
   };

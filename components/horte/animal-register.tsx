@@ -2,10 +2,12 @@
 
 import { useState, type FormEvent } from 'react';
 import { Plus } from 'lucide-react';
-import { animalLabel, animalRegister, birdStages, cattleStages, fixedSex, productive, stages, unassigned,
-  type Animal, type Species, type Stage, type Session } from '@/lib/animals';
+import { animalLabel, animalRegister, birdStages, cattleStages, eggIntervals, fixedSex, productive, sessionNames, stages, unassigned,
+  type Animal, type Species, type Stage, type Session, type EggInterval } from '@/lib/animals';
 import { approvedValue, dayTotal, sessionIndex } from '@/lib/animal-production';
 import { movements, type LivestockEntry } from '@/lib/livestock';
+import { EGGS_PER_TRAY, eggLabel, eggStockThrough } from '@/lib/eggs';
+import type { EggSelection } from './egg-collection';
 import { number, prettyDate, todayKampala } from '@/lib/format';
 import type { PageProps } from '@/lib/types';
 import { Badge, Button, Empty, Field, Help, Input, Modal, Panel, Select, Stat, Submit } from './ui';
@@ -15,7 +17,6 @@ type Edit = { kind: 'register' | 'change' | 'health' | 'production'; species: Sp
   animal?: Animal; session?: Session; date?: string };
 const sourceNames: Record<string,string> = { existing: 'Already counted in stock', opening: 'Opening herd or flock',
   birth: 'Born or hatched here', purchase: 'Purchased', other: 'Other arrival', split: 'Split from another batch' };
-const sessionNames = { morning: 'Morning', evening: 'Evening', daily: 'Daily eggs' };
 
 export function AnimalDetails({ entry: e }: { entry: LivestockEntry }) {
   const p = e.profile;
@@ -41,14 +42,15 @@ function AnimalForm({ edit, close, props }: { edit: Edit; close: () => void; pro
   const split = change && !cattle && Number(qty) < animal!.count;
   const required = change || kind === 'health' || (kind === 'production' && value !== '' && Number(value) === 0);
   const title = register ? cattle ? 'Register cattle' : 'Register poultry batch' :
-    kind === 'production' ? cattle ? sessionNames[session!] + ' milk' : 'Daily egg production' : movements[kind];
+    kind === 'production' ? sessionNames[session!] + ' milk' : movements[kind];
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (kind === 'production' && value === '') return;
     const fields = Object.fromEntries(new FormData(event.currentTarget));
     if (await dispatch('livestock.record', { ...fields, date, kind, animalId: animal?.id,
       ...(register && { product: species, count: Number(qty) }),
       ...(change && !cattle && { count: Number(qty) }),
-      ...(kind === 'production' && { product: cattle ? 'milk' : 'eggs', session, quantity: Number(value) }) })) close();
+      ...(kind === 'production' && { product: 'milk', session, quantity: Number(value) }) })) close();
   }
   return <Modal open onClose={close} title={title} description={animal ? animalLabel(animal) + ' · ' + stages[animal.stage] : 'The manager reviews each registration before it appears in the active register.'}>
     <form className="stack" onSubmit={submit}>
@@ -81,8 +83,8 @@ function AnimalForm({ edit, close, props }: { edit: Edit; close: () => void; pro
           <Field label={cattle ? 'Date of birth' : 'Hatch date'}><Input type="date" name="born" max={date}/></Field>
           <Field label="Estimated age if date unknown"><Input name="age" maxLength={100} placeholder="e.g. 6 months"/></Field>
         </>}
-        {kind === 'production' && <Field label={cattle ? 'Milk (litres)' : 'Egg count'}>
-          <Input name="quantity" type="number" min={0} step={cattle ? 0.001 : 1} required value={value} onChange={e => setValue(e.target.value)}/>
+        {kind === 'production' && <Field label="Milk (litres)">
+          <Input name="quantity" type="number" min={0} step={0.001} required value={value} onChange={e => setValue(e.target.value)}/>
         </Field>}
         <Field className="full" label={register ? 'Description' : required ? 'Explanation *' : 'Notes'}>
           <Input name="note" maxLength={250} required={required} placeholder={kind === 'health' ? 'Event, action taken and observations' : ''}/>
@@ -140,7 +142,7 @@ export function AnimalRegister({ props, species, analyse }: { props: Props; spec
         {entries.filter(e => e.status === 'approved' && (e.id === profile.id || e.animalId === profile.id))
           .sort((a,b) => b.date.localeCompare(a.date) || b.recordedAt.localeCompare(a.recordedAt))
           .map(e => <div key={e.id}><strong>{prettyDate(e.date)} · {movements[e.kind]}</strong>
-            <AnimalDetails entry={e}/>{e.quantity != null && !e.profile && <div>{number(e.quantity,3)} {e.product === 'milk' ? 'L' : e.product}</div>}
+            <AnimalDetails entry={e}/>{e.quantity != null && !e.profile && <div>{e.product === 'eggs' ? eggLabel(e.quantity) : number(e.quantity,3) + ' ' + (e.product === 'milk' ? 'L' : e.product)}</div>}
             <p>{e.note}</p></div>)}
       </div>
     </Modal>}
@@ -148,44 +150,59 @@ export function AnimalRegister({ props, species, analyse }: { props: Props; spec
   </>;
 }
 
-export function ProductionBook({ props }: { props: Props }) {
+export function ProductionBook({ props, recordEggs }: { props: Props; recordEggs: (selection: EggSelection) => void }) {
   const today = props.actor.today || todayKampala();
   const [date,setDate] = useState(today);
   const [edit,setEdit] = useState<Edit | null>(null);
   const entries = props.state.livestockEntries || [];
   const lookup = sessionIndex(entries);
+  const eggs = eggStockThrough(entries, date);
   const animals = animalRegister(entries,date);
   const clerk = props.actor.roles.includes('clerk');
   return <div className="stack">
     <div className="heading-actions"><Field label="Production date"><Input type="date" max={today} required value={date}
       onChange={e => { if (e.target.value && e.target.value <= today) setDate(e.target.value); }}/></Field>
-      <Help>Daily milk totals require both approved sessions. Record a reason for a zero yield.</Help>
+      {clerk && <Button onClick={() => recordEggs({ date })}><Plus size={16}/>Record eggs</Button>}
+      <Help>{clerk ? 'Daily milk totals require both approved sessions. Record a reason for a zero yield.' :
+        'The clerk records daily egg collections and milk yields. The manager reviews them on Overview.'}</Help>
     </div>
     {(['cattle','birds'] as const).map(species => {
       const milk = species === 'cattle';
       const roster = animals.filter(a => a.species === species && ((productive(a.stage) && a.count > 0) || Object.keys(lookup(date,a.id)).length > 0));
-      const sessions: Session[] = milk ? ['morning','evening'] : ['daily'];
-      const unit = milk ? ' L' : ' eggs';
+      const sessions: readonly EggInterval[] = milk ? ['morning','evening'] : eggIntervals;
+      const display = (value: number) => milk ? number(value,3) + ' L' : eggLabel(value);
       return <Panel key={species}>
         <div className="panel-header"><div><h2>{milk ? 'Milking register' : 'Egg register'}</h2><p>{prettyDate(date)} · {roster.length} {milk ? 'cows' : 'batches'}</p></div></div>
+        {!milk && <div className="egg-balance">
+          <div><span>Carried into {prettyDate(eggs.start)}</span><strong>{eggLabel(eggs.carried)}</strong></div>
+          {eggs.opening > 0 && <div><span>Opening count</span><strong>{eggLabel(eggs.opening)}</strong></div>}
+          <div><span>Collected this week</span><strong>{eggLabel(eggs.collected)}</strong></div>
+          <div><span>Sold, used or lost</span><strong>{eggLabel(eggs.sold + eggs.used + eggs.lost)}</strong></div>
+          <div><span>On hand through {prettyDate(date)}</span><strong>{eggLabel(eggs.stock)}</strong></div>
+          <p>Approved records only. {eggs.loose ? eggs.loose + ' loose · ' + (EGGS_PER_TRAY - eggs.loose) + ' more to fill the next tray.' : 'No loose eggs.'}
+            {' '}Loose eggs carry forward automatically.</p>
+        </div>}
         {!roster.length ? <Empty title={milk ? 'No milking cows' : 'No laying batches'} description="Check approved categories for this date in the register."/> :
           <div className="table-wrap"><table className="data-table"><thead><tr><th>{milk ? 'Cow' : 'Batch'}</th>
-            {sessions.map(s => <th key={s}>{sessionNames[s]}</th>)}{milk && <th>Daily total</th>}</tr></thead>
+            {sessions.map(s => <th key={s}>{sessionNames[s]}</th>)}<th>{milk ? 'Daily total' : 'Approved total'}</th></tr></thead>
             <tbody>{roster.map(a => {
               const row = lookup(date,a.id), total = dayTotal(row,species);
               return <tr key={a.id}><td><strong>{animalLabel(a)}</strong></td>
-                {sessions.map(s => {
+                {!milk && row.daily ? <td colSpan={3}>Daily record · {display(row.daily.quantity!)}
+                  {row.daily.status === 'pending' && <small>Awaiting manager</small>}</td> : sessions.map(s => {
                   const e = row[s];
-                  return <td key={s}>{e ? <><strong>{number(e.quantity!,3)}{unit}</strong>
+                  return <td key={s}>{e ? <><strong>{display(e.quantity!)}</strong>
                     {e.status === 'pending' && <small>Awaiting manager</small>}</> :
-                    clerk && a.count ? <Button variant="secondary" onClick={() => setEdit({ kind:'production', date, species, session:s, animal:a })}>
-                      Record {sessionNames[s].toLowerCase()}</Button> : 'Missing'}</td>;
+                    clerk && a.count ? <Button variant="secondary" onClick={() => milk
+                      ? setEdit({ kind:'production', date, species, session:s, animal:a })
+                      : recordEggs({ date, batchId: a.id, interval: s })}>
+                      Record {sessionNames[s].toLowerCase()}</Button> : milk ? 'Missing' : '—'}</td>;
                 })}
-                {milk && <td>{total == null ? 'Incomplete' : number(total,3) + unit}</td>}</tr>;
+                <td>{total == null ? (milk ? 'Incomplete' : '—') : display(total)}</td></tr>;
             })}</tbody>
-            <tfoot><tr><th>Approved</th>{sessions.map(s => <th key={s}>{number(roster.reduce((n,a) => n + (approvedValue(lookup(date,a.id)[s]) ?? 0),0),3)}{unit}</th>)}
-              {milk && <th>{roster.every(a => dayTotal(lookup(date,a.id),species) !== null) ?
-                number(roster.reduce((n,a) => n + dayTotal(lookup(date,a.id),species)!,0),3) + unit : 'Incomplete'}</th>}</tr></tfoot>
+            <tfoot><tr><th>Approved</th>{sessions.map(s => <th key={s}>{display(roster.reduce((n,a) => n + (approvedValue(lookup(date,a.id)[s]) ?? 0),0))}</th>)}
+              <th>{milk && roster.some(a => dayTotal(lookup(date,a.id),species) === null) ? 'Incomplete' :
+                display(roster.reduce((n,a) => n + (dayTotal(lookup(date,a.id),species) ?? 0),0))}</th></tr></tfoot>
           </table></div>}
       </Panel>;
     })}

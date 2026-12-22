@@ -140,7 +140,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
       <PageHeading
         eyebrow="COFFEE OPERATIONS"
         title="Coffee"
-        description="Trace inputs, harvested coffee and dried output by block and batch. Approved applications reduce shared stock on Inputs."
+        description="Trace inputs, harvested coffee and dried output by block and batch. Approved applications reduce shared stock in Store."
       >
         {canEdit && (
           <Button onClick={() => open('input')}>
@@ -630,7 +630,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
               <Help>
                 {review.stockLinked
                   ? review.status === 'approved'
-                    ? 'Deducted from Inputs.'
+                    ? 'Deducted from Store.'
                     : 'This quantity leaves the shared store on approval.'
                   : 'Earlier record without a stock link. Edit pending entries to select a product before approval.'}
               </Help>

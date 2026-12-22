@@ -4,8 +4,9 @@ import { ApiError, response } from './http';
 import { activityDeadline, IDLE_MS } from './session-timeout';
 import { sessionHeaders, sessionId } from './session-response';
 import type { Actor, Member } from './types';
+import { hasSeat } from './account-access';
 
-export interface AuthUser { id: string; email: string; name: string; }
+export interface AuthUser { id: string; email: string; name: string; signedInAt?: number; }
 // A hosted deployment must never allow a visitor to claim a fresh local SQLite estate.
 export function hostedEstate() {
   return Boolean(process.env.HORTE_DATABASE_URL || process.env.NETLIFY === 'true');
@@ -71,10 +72,18 @@ function member(email: string) {
   return row ? JSON.parse(String(row.data_json)) as Member : null;
 }
 function isOwner(userId: string) { return getDatabase().sqlite.prepare('SELECT owner_id FROM estate_state WHERE id = ?').get('horte')?.owner_id === userId; }
-function hasAccess(user: AuthUser) { return isOwner(user.id) || Boolean(member(user.email)?.active); }
+function localMembers() {
+  return getDatabase().sqlite.prepare("SELECT data_json FROM estate_records WHERE collection='members'").all()
+    .map(row => JSON.parse(String(row.data_json)) as Member);
+}
+function hasAccess(user: AuthUser) {
+  return isOwner(user.id) || hasSeat(localMembers(), user.email);
+}
 function assertDirector(actor: AuthUser) {
-  const membership = member(actor.email);
-  if (!isOwner(actor.id) && !(membership?.active && membership.roles.includes('director'))) throw new ApiError('Account passwords require director access.', 403);
+  if (!isOwner(actor.id)) throw new ApiError('Account passwords require director access.', 403);
+}
+function canSetPassword(actor: AuthUser, email: string) {
+  return actor.email === email || hasSeat(localMembers(),email);
 }
 function attemptKey(email: string) { return hash(`login:${email}`); }
 function assertNotThrottled(email: string) {
@@ -131,7 +140,7 @@ export async function setup(request: Request, body: Record<string, unknown>) {
     if (!setupRequired() || store.sqlite.prepare('SELECT id FROM auth_users LIMIT 1').get()) throw new ApiError('The estate is already set up. Sign in with an existing account.', 409);
     store.sqlite.prepare('INSERT INTO auth_users (id, email, name, password_hash) VALUES (?, ?, ?, ?)').run(id, email, name, encoded);
     store.sqlite.prepare('INSERT INTO estate_state (id, owner_id, revision, last_write_id) VALUES (?, ?, 0, ?)').run('horte', id, 'initial');
-    store.sqlite.prepare('INSERT INTO estate_records (collection, record_id, data_json) VALUES (?, ?, ?)').run('members', email, JSON.stringify({ email, name, roles: ['director', 'manager', 'clerk'], active: true }));
+    store.sqlite.prepare('INSERT INTO estate_records (collection, record_id, data_json) VALUES (?, ?, ?)').run('members', email, JSON.stringify({ email, name, roles: ['director'], active: true }));
     return issueSession(id);
   });
   return sessionResponse(request, token);
@@ -165,17 +174,18 @@ export function logout(request: Request, session?: unknown) {
 }
 export function accounts(actor: Actor) {
   assertDirector(actor);
-  return getDatabase().sqlite.prepare("SELECT m.data_json, u.id AS login_id FROM estate_records m LEFT JOIN auth_users u ON u.email = m.record_id COLLATE NOCASE WHERE m.collection = 'members'").all().map(row => ({ membership: JSON.parse(String(row.data_json)) as Member, hasLogin: Boolean(row.login_id) })).filter(row => row.membership.active).map(row => ({ email: row.membership.email, name: row.membership.name, hasLogin: row.hasLogin })).sort((a, b) => a.name.localeCompare(b.name));
+  const members = localMembers();
+  return getDatabase().sqlite.prepare("SELECT m.data_json, u.id AS login_id FROM estate_records m LEFT JOIN auth_users u ON u.email = m.record_id COLLATE NOCASE WHERE m.collection = 'members'").all().map(row => ({ membership: JSON.parse(String(row.data_json)) as Member, hasLogin: Boolean(row.login_id) })).filter(row => row.membership.active && (actor.email === row.membership.email || hasSeat(members,row.membership.email))).map(row => ({ email: row.membership.email, name: row.membership.name, hasLogin: row.hasLogin })).sort((a, b) => a.name.localeCompare(b.name));
 }
 export async function setAccountPassword(actor: Actor, body: Record<string, unknown>) {
   assertDirector(actor);
   const email = emailAddress(body.email), password = newPassword(body.password);
-  if (!member(email)?.active) throw new ApiError('Add an active estate member before creating their login.');
+  if (!member(email)?.active || !canSetPassword(actor,email)) throw new ApiError('Add an active estate member before creating their login.');
   const encoded = await passwordHash(password), store = getDatabase();
   store.transaction(() => {
     assertDirector(actor);
     const membership = member(email);
-    if (!membership?.active) throw new ApiError('This estate member is no longer active.', 409);
+    if (!membership?.active || !canSetPassword(actor,email)) throw new ApiError('This estate member is no longer active.', 409);
     const existing = store.sqlite.prepare('SELECT id FROM auth_users WHERE email = ?').get(email);
     if (existing) {
       store.sqlite.prepare('UPDATE auth_users SET name = ?, password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(membership.name, encoded, existing.id);

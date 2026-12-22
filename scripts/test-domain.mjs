@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 const esbuild = require('esbuild');
 const temporary = await mkdtemp(join(tmpdir(), 'horte-domain-'));
 try {
-  const suites = ['domain', 'calendar-reconciliation', 'flexible-requisition', 'food', 'food-calculator', 'food-daily-report', 'morning-pluckers', 'coffee', 'hass', 'livestock', 'tea-inputs', 'inputs', 'attention', 'drafts', 'analytics', 'analytics-print-chart', 'clock'];
+  const suites = ['domain', 'calendar-reconciliation', 'flexible-requisition', 'food', 'food-calculator', 'food-daily-report', 'morning-pluckers', 'coffee', 'hass', 'livestock', 'feed', 'tea-inputs', 'inputs', 'attention', 'drafts', 'analytics', 'analytics-print-chart', 'clock'];
   const outfiles = suites.map(name => join(temporary, `${name}.test.mjs`));
   await esbuild.build({
     entryPoints: suites.map(name => join(project, `tests/${name}.test.ts`)),

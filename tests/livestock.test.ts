@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyAction, emptyState } from '../lib/domain';
-import { livestockSummary } from '../lib/livestock';
+import { livestockSummary, sellingPrice } from '../lib/livestock';
+import { eggCount, eggLabel, eggStockThrough } from '../lib/eggs';
 import { animalRegister, unassigned } from '../lib/animals';
-import { curveData, trend } from '../lib/animal-production';
+import { curveData, dayTotal, sessionIndex, trend } from '../lib/animal-production';
 import { buildAttention } from '../lib/attention';
 import { transferReferenceUsed } from '../lib/mobile-money';
 import type { Actor, Role } from '../lib/types';
@@ -19,7 +20,7 @@ function farm() {
   state.members = [manager,other].map(a => ({ ...a, authUserId: a.id, active: true }));
   function act(actor: Actor, type: string, payload: Record<string, unknown>) {
     state = applyAction(state, { type: 'livestock.' + type, payload: { date: today, ...payload } }, actor);
-    return state.livestockEntries!.at(-1)!.id;
+    return type === 'price' ? state.livestockPrices!.at(-1)!.id : state.livestockEntries!.at(-1)!.id;
   }
   const record = (payload: Record<string, unknown>) => act(clerk, 'record', payload);
   const approve = (id: string, actor = manager) => act(actor, 'review', { id, decision: 'approve' });
@@ -31,12 +32,191 @@ function farm() {
 const production = { kind: 'production', product: 'milk', quantity: 4.125 };
 const cow = { kind: 'register', product: 'cattle', code: 'UG-001', name: 'Bella', stage: 'milking', count: 1, source: 'opening' };
 const batch = { kind: 'register', product: 'birds', code: 'P-01', stage: 'layer', count: 6, source: 'existing' };
+
+test('egg intervals for one batch can be submitted together and approved in any order', () => {
+  const f = farm();
+  const animalId = f.record({ ...batch, source: 'opening', count: 80 });
+  f.approve(animalId);
+  const collect = (session: string, quantity: number, note = '') =>
+    f.record({ kind: 'production', product: 'eggs', session, quantity, note, animalId });
+  const curve = () => curveData(f.read().livestockEntries!, 'birds', today, today).rows[0];
+  const morningId = collect('morning', 19);
+  const afternoonId = collect('afternoon', 11);
+  const eveningId = collect('evening', 6);
+  assert.equal(curve().values[animalId], null);
+  assert.equal(f.summary().stock.eggs, 0);
+  assert.throws(() => collect('morning', 20), /already/);
+  assert.throws(() => collect('daily', 36), /already/);
+  assert.throws(() => collect('overnight', 4), /morning/);
+  f.approve(afternoonId);
+  assert.equal(curve().herd, 11);
+  f.approve(morningId);
+  assert.equal(curve().values[animalId], 30);
+  assert.equal(eggStockThrough(f.read().livestockEntries!, today).trays, 1);
+  assert.throws(() => collect('afternoon', 5), /already/);
+  f.reject(eveningId);
+  assert.throws(() => collect('evening', 0), /zero/);
+  f.approve(collect('evening', 5));
+  const row = sessionIndex(f.read().livestockEntries!)(today, animalId);
+  assert.equal(row.evening?.quantity, 5);
+  assert.equal(dayTotal(row, 'birds'), 35);
+  assert.equal(curve().herd, 35);
+  assert.equal(f.summary().stock.eggs, 35);
+  assert.equal(eggStockThrough(f.read().livestockEntries!, today).loose, 5);
+});
+
+test('legacy daily eggs, zero intervals and milk retain separate recording rules', () => {
+  const f = farm();
+  const a = f.record({ ...batch, source: 'opening' });
+  f.approve(a);
+  const b = f.record({ ...batch, source: 'opening', code: 'P-2' });
+  f.approve(b);
+  const eggs = { kind: 'production', product: 'eggs', quantity: 3, animalId: a };
+  const daily = f.record({ ...eggs, session: 'daily' });
+  assert.throws(() => f.record({ ...eggs, session: 'afternoon' }), /already/);
+  f.approve(daily);
+  assert.throws(() => f.record({ ...eggs, session: 'morning' }), /already/);
+  f.approve(f.record({ ...eggs, animalId: b, session: 'afternoon', quantity: 0, note: 'None collected' }));
+  const day = curveData(f.read().livestockEntries!, 'birds', today, today).rows[0];
+  assert.equal(day.values[b], 0);
+  assert.equal(day.herd, 3);
+  const cowId = f.record(cow);
+  f.approve(cowId);
+  assert.throws(() => f.record({ ...production, animalId: cowId, session: 'afternoon' }), /evening/);
+});
+
+test('egg sales use whole trays at the exact tray price and leave loose eggs in stock', () => {
+  assert.equal(eggLabel(eggCount(0,0)), '0 eggs');
+  assert.equal(eggLabel(eggCount(0,1)), '1 egg');
+  assert.equal(eggLabel(eggCount(1,0)), '1 tray (30 eggs)');
+  assert.equal(eggLabel(65), '2 trays + 5 loose (65 eggs)');
+  for (const [trays, loose] of [[0,30], [1.5,0], [0,1.5], [-1,2], [1,-1], [Number.MAX_SAFE_INTEGER,0]])
+    assert.throws(() => eggCount(trays, loose));
+  const f = farm();
+  const animalId = f.record({ ...batch, source: 'opening', count: 80 });
+  f.approve(animalId);
+  f.approve(f.record({ kind: 'production', product: 'eggs', session: 'daily', animalId, quantity: eggCount(2,5) }));
+  assert.equal(f.summary().stock.eggs, 65);
+  assert.throws(() => f.act(manager, 'price', { product: 'eggs', effectiveFrom: today, unitPrice: 500 }), /tray/);
+  f.act(manager, 'price', { product: 'eggs', effectiveFrom: today, unitPrice: 14000, priceUnit: 'tray' });
+  const order = { kind: 'sale', product: 'eggs', buyer: 'Market' };
+  assert.throws(() => f.record({ ...order, quantity: eggCount(1,4) }), /full trays/);
+  f.approve(f.record({ ...order, quantity: eggCount(2,0) }));
+  assert.equal(f.summary().sold, 28000);
+  assert.equal(f.summary().sales[0].sale.priceUnit, 'tray');
+  assert.equal(f.summary().stock.eggs, 5);
+  assert.throws(() => f.record({ ...order, quantity: 30 }), /stock/);
+  f.approve(f.record({ kind: 'loss', product: 'eggs', quantity: eggCount(0,2), note: 'Broken' }));
+  assert.equal(f.summary().stock.eggs, 3);
+});
+
+test('approved loose collections pool across batches and weeks without a second opening count', () => {
+  const f = farm();
+  const register = (code: string) => {
+    const id = f.record({ ...batch, code, source: 'opening', count: 50, date: '2026-12-10' });
+    f.approve(id);
+    return id;
+  };
+  const a = register('A'), b = register('B');
+  const collect = (animalId: string, date: string, quantity: number) =>
+    f.record({ kind: 'production', product: 'eggs', session: 'daily', animalId, date, quantity });
+  const stock = (day: string) => eggStockThrough(f.read().livestockEntries!, day);
+  f.approve(collect(a, '2026-12-12', 12));
+  const late = collect(b, '2026-12-13', 7);
+  f.approve(collect(a, '2026-12-14', 11));
+  assert.equal(stock('2026-12-14').stock, 23);
+  f.approve(late);
+  assert.equal(stock('2026-12-13').loose, 19);
+  const monday = stock('2026-12-14');
+  assert.equal(monday.carried, 19);
+  assert.equal(monday.collected, 11);
+  assert.equal(monday.trays, 1);
+  assert.equal(monday.loose, 0);
+  f.approve(collect(b, '2026-12-14', 22));
+  f.approve(collect(a, '2026-12-15', 13));
+  f.reject(collect(b, '2026-12-15', 29));
+  assert.equal(stock('2026-12-15').trays, 2);
+  assert.equal(stock('2026-12-15').loose, 5);
+  f.approve(f.record({ kind: 'use', product: 'eggs', quantity: 2, note: 'Kitchen' }));
+  f.approve(f.record({ kind: 'loss', product: 'eggs', quantity: 1, note: 'Broken' }));
+  assert.equal(stock(today).stock, f.summary().stock.eggs);
+  const next = stock('2026-12-28');
+  assert.equal(next.carried, 62);
+  assert.equal(next.loose, 2);
+  assert.equal(next.collected, 0);
+  assert.equal(next.opening, 0);
+});
+
+test('legacy egg prices convert once for new sales and past partial sales retain their totals', () => {
+  const f = farm();
+  f.approve(f.record({ kind: 'opening', product: 'eggs', quantity: 70 }));
+  const state = f.read();
+  state.livestockPrices = [{ id: 'old', product: 'eggs', unitPrice: 500, effectiveFrom: today, sequence: 1,
+    recordedAt: today, recordedBy: manager.id, recordedName: manager.name, note: '' }];
+  state.livestockEntries!.push({ ...state.livestockEntries![0], id: 'old-sale', kind: 'sale', buyer: 'Store',
+    quantity: 4, unitPrice: 500, priceId: 'old', total: 2000 });
+  f.approve(f.record({ kind: 'sale', product: 'eggs', quantity: 60, buyer: 'Market' }));
+  assert.deepEqual(f.summary().sales.map(s => s.sale.total), [2000, 30000]);
+  assert.equal(f.summary().stock.eggs, 6);
+  assert.equal(f.read().livestockPrices![0].unitPrice, 500);
+  assert.equal(f.summary().sales[0].sale.unitPrice, 500);
+  assert.equal(f.summary().sales[1].sale.unitPrice, 15000);
+});
 function morning(f: ReturnType<typeof farm>) {
+  f.act(manager, 'price', { product: 'milk', effectiveFrom: today, unitPrice: 2000 });
   const animalId = f.record(cow);
   f.approve(animalId);
   f.approve(f.record({ ...production, animalId, session:'morning' }));
 }
 const sale = { kind: 'sale', product: 'milk', quantity: 3.125, unitPrice: 2000, buyer: 'Shop', amount: 4000, ...cash };
+
+test('manager alone publishes prices, and the server locks each sale to the applicable version', () => {
+  const f = farm();
+  const price = { product: 'eggs', effectiveFrom: '2026-12-19', unitPrice: 15000, priceUnit: 'tray' };
+  const order = { kind: 'sale', product: 'eggs', buyer: 'Market', quantity: 90, date: '2026-12-19' };
+  f.approve(f.record({ kind: 'opening', product: 'eggs', quantity: 300, date: '2026-12-17' }));
+  for (const role of [clerk, director]) assert.throws(() => f.act(role, 'price', price), /role/);
+  for (const change of [{ unitPrice: 0 }, { unitPrice: 1.5 }, { unitPrice: null }, { product: 'tea' },
+    { effectiveFrom: '2026-02-30' }, { animalId: 'not-a-batch' }])
+    assert.throws(() => f.act(manager, 'price', { ...price, ...change }));
+  assert.throws(() => f.record(order), /manager/);
+  const first = f.act(manager, 'price', price);
+  assert.throws(() => f.act(manager, 'price', price), /already/);
+  assert.throws(() => f.record({ ...order, date: '2026-12-18' }), /manager/);
+  assert.throws(() => f.record({ ...order, unitPrice: 1 }), /match/);
+  const original = f.record(order);
+  f.act(manager, 'price', { ...price, effectiveFrom: '2026-12-21', unitPrice: 18000 });
+  const updated = f.act(manager, 'price', { ...price, unitPrice: 15500 });
+  assert.throws(() => f.record({ ...order, priceId: first }), /match/);
+  f.approve(original);
+  f.approve(f.record({ ...order, date: today, priceId: updated }));
+  const sales = f.summary().sales;
+  assert.deepEqual(sales.map(s => s.sale.total), [45000, 46500]);
+  assert.deepEqual(sales.map(s => s.sale.priceId), [first, updated]);
+  assert.equal(sellingPrice(f.read().livestockPrices!.slice().reverse(), 'eggs', today)?.unitPrice, 15500);
+  assert.equal(sellingPrice(f.read().livestockPrices, 'eggs', '2026-12-21')?.unitPrice, 18000);
+  assert.equal(f.read().livestockPrices![0].recordedBy, manager.id);
+});
+
+test('a specific animal price takes priority until the manager restores the product price', () => {
+  const f = farm();
+  const animalId = f.record(cow);
+  f.approve(animalId);
+  const base = { product: 'cattle', effectiveFrom: today, unitPrice: 700000 };
+  const standard = f.act(manager, 'price', base);
+  const offer = { ...base, animalId, unitPrice: 900000 };
+  assert.throws(() => f.act(manager, 'price', { ...offer, product: 'birds' }));
+  const special = f.act(manager, 'price', offer);
+  const order = { kind: 'sale', product: 'cattle', animalId, quantity: 1, buyer: 'Market' };
+  assert.throws(() => f.record({ ...order, unitPrice: base.unitPrice }), /match/);
+  const first = f.record(order);
+  assert.equal(f.read().livestockEntries!.at(-1)?.priceId, special);
+  f.reject(first);
+  f.act(manager, 'price', { ...offer, unitPrice: null });
+  f.approve(f.record(order));
+  assert.equal(f.summary().sold, base.unitPrice);
+  assert.equal(f.summary().sales[0].sale.priceId, standard);
+});
 
 test('only the named manager can acknowledge sales and buyer payments, including on Sunday', () => {
   const f = farm();
@@ -112,6 +292,7 @@ test('approvals reserve stock, reject fractional animals and protect past daily 
   assert.throws(() => f.record(birds));
   f.approve(first);
   const sell = { ...birds, kind: 'sale', date: '2026-12-19', buyer: 'Buyer', unitPrice: 12000 };
+  f.act(manager, 'price', { product: 'birds', effectiveFrom: sell.date, unitPrice: sell.unitPrice });
   const pending = f.record(sell);
   assert.throws(() => f.record(sell), /stock/);
   f.reject(pending);
@@ -147,6 +328,7 @@ test('existing opening stock can be tagged exactly once without double counting'
   assert.throws(() => f.record({...production,animalId:second,session:'morning'}),/milking/);
   assert.throws(() => f.record({kind:'change',animalId:second,stage:'milking',note:'Wrong sex'}));
   const exit = {kind:'sale',animalId:second,quantity:1,product:'cattle',unitPrice:500000,buyer:'Buyer'};
+  f.act(manager, 'price', { product: 'cattle', effectiveFrom: today, unitPrice: exit.unitPrice });
   const saleId = f.record(exit);
   assert.throws(() => f.record(exit));
   f.approve(saleId);

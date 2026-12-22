@@ -21,7 +21,7 @@ export function InputPicker({ state, field, date, product, category, unit, quant
   const selected = items.find((s) => s.key === key && s.available > 0);
   const left = selected ? Math.round((selected.available - Number(quantity)) * 1000) / 1000 : 0;
   const hint = !items.some((s) => s.available > 0)
-    ? `No stock available for ${CROP_LABELS[field]} on this date. Check receipts and field assignments on Inputs.`
+    ? `No stock available for ${CROP_LABELS[field]} on this date. Check receipts and field assignments in Store.`
     : selected
       ? left < 0
         ? `Only ${selected.available} ${unit} available. Reduce the quantity.`
@@ -30,7 +30,7 @@ export function InputPicker({ state, field, date, product, category, unit, quant
   return (
     <Field
       className="full stock-picker"
-      label="Product from Inputs"
+      label="Product from Store"
       hint={selected?.purpose ? selected.purpose + ' · ' + hint : hint}
     >
       <Select

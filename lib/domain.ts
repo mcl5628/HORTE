@@ -2,6 +2,7 @@ import { calendarConflict, calendarSchedule, closure, nextWorkDate } from './wor
 import { mobileWages, receivesTransfer, receivingManagers, requestTransfers, transactionKey, transferReferenceUsed, transferTotals } from './mobile-money';
 import type { MobileTransfer, CalendarDay, WorkCalendar } from './types';
 import { isActiveManager, staffRoleValue } from './staff';
+import { estateRole } from './account-access';
 import { newId } from './id';
 import type {
   Action, Actor, Attendance, AttendanceStatus, CashCount, CashMovement, Delivery, EstateState,
@@ -16,10 +17,12 @@ import { casualClock, casualNumber, DAILY_TEAMS, isDailyTeam, nextCasualSequence
 import { applyFoodAction } from './food';
 import { applyFoodDailyReportAction } from './food-daily-report';
 import { applyCoffeeAction } from './coffee';
-import { canReview, checkAvailability, livestockSummary, products, movements, type LivestockEntry, type Movement, type Product } from './livestock';
+import { EGGS_PER_TRAY } from './eggs';
+import { canReview, checkAvailability, livestockSummary, products, movements, sellingPrice, type LivestockEntry, type LivestockPrice, type Movement, type Product } from './livestock';
 import { applyHassAction } from './hass';
-import { prepareAnimal, checkAnimals } from './animals';
+import { prepareAnimal, checkAnimals, animalRegister, animalLabel } from './animals';
 import { applyTeaInputAction } from './tea-inputs';
+import { checkFeedConflicts, feedGroups, feedInvoiceExists, feedingSessions, type FeedingSession, type FeedEntry, type FeedLine } from './feed';
 import { assertPreviousDraftWeek, currentWorkWeek, inWorkWeek } from './work-weeks';
 
 // Quantities and rate amounts are stored with up to three decimal places.
@@ -35,7 +38,7 @@ export function emptyState(): EstateState {
   return {
     schemaVersion: 1, people: [], attendance: [], weighings: [], rates: [],
     deliveries: [], dailyPluckingReports: [], morningPluckerMarks: [], morningPluckerReports: [], receipts: [], weeks: [], cash: [], payments: [], counts: [],
-    expenses: [], foodEntries: [], foodDailyReports: [], coffeeEntries: [], hassEntries: [], livestockEntries: [], teaInputEntries: [], sales: [], production: [], audit: [], members: [],
+    expenses: [], foodEntries: [], foodDailyReports: [], coffeeEntries: [], hassEntries: [], livestockEntries: [], livestockPrices: [], feedEntries: [], teaInputEntries: [], sales: [], production: [], audit: [], members: [],
   };
 }
 
@@ -151,6 +154,26 @@ function existing<T extends { id: string }>(items: T[], value: unknown, label: s
   const item = items.find(entry => entry.id === itemId);
   if (!item) fail(`${label} was not found. Refresh the page before editing.`);
   return item;
+}
+function feedLine(raw: unknown, kind: FeedEntry['kind'], received: string): FeedLine {
+  const line = object(raw, 'Feed item');
+  if (typeof line.group !== 'string' || !Object.hasOwn(feedGroups, line.group)) fail('Choose a feed group.');
+  const product = text(line.product, 'Feed type', true, 100).replace(/\s+/g, ' ');
+  const unit = line.unit;
+  if (kind === 'feeding' && unit !== 'kg') fail('Enter the quantity fed in kilograms.');
+  if (unit !== 'kg' && unit !== 'bag') fail('Choose kilograms or bags.');
+  const qty = numeric(line.quantity, 'Feed quantity', unit === 'bag' ? 0 : 3, true);
+  const kgPerBag = unit === 'bag' ? numeric(line.kgPerBag, 'Kilograms per bag', 3, true) : undefined;
+  const kg = kgPerBag ? quantity(scaled(kgPerBag) * BigInt(qty)) : qty;
+  if (kind === 'feeding') return { group: line.group as FeedLine['group'], product, unit, quantity: qty, kg, price: 0, amount: 0 };
+  const purchase = kind === 'purchase';
+  const price = purchase ? numeric(line.price, 'Feed unit price', 0, true) : 0;
+  const amount = calculateAmount(qty, price);
+  if (purchase && !amount) fail('Feed cost must be at least one shilling.');
+  const expiry = line.expiry == null || line.expiry === '' ? undefined : date(line.expiry, 'Expiry date');
+  if (expiry && expiry < received) fail('Expiry cannot precede the stock date.');
+  const reorderKg = line.reorderKg == null ? undefined : numeric(line.reorderKg, 'Reorder level');
+  return { group: line.group as FeedLine['group'], product, unit, quantity: qty, kgPerBag, kg, price, amount, expiry, reorderKg };
 }
 function put<T extends { id: string }>(items: T[], value: T): void {
   const index = items.findIndex(item => item.id === value.id);
@@ -766,10 +789,11 @@ const ACTION_ROLES: Record<string, Role[]> = {
   'cash.save': ['clerk'], 'payment.save': ['clerk'], 'count.save': ['manager'],
   'expense.save': ['clerk'], 'expense.approve': ['manager'], 'expense.pay': ['clerk'], 'sale.save': ['clerk'],
   'coffee.save': ['clerk'], 'coffee.approve': ['manager'], 'coffee.return': ['manager'], 'coffee.cancel': ['clerk'],
-  'livestock.record': ['clerk'], 'livestock.handover': ['manager'],
+  'livestock.record': ['clerk'], 'livestock.handover': ['manager'], 'livestock.price': ['manager'],
   'livestock.review': ['manager'], 'livestock.receive': ['director'],
   'hass.save': ['clerk'], 'hass.approve': ['manager'], 'hass.return': ['manager'], 'hass.cancel': ['clerk'],
   'teaInput.save': ['clerk'], 'teaInput.approve': ['manager'], 'teaInput.return': ['manager'], 'teaInput.cancel': ['clerk'],
+  'feed.save': ['clerk'], 'feed.approve': ['manager'], 'feed.return': ['manager'], 'feed.cancel': ['clerk'],
   'food.save': ['clerk'], 'food.approve': ['manager'], 'food.return': ['manager'], 'food.cancel': ['clerk'],
   'foodReport.submit': ['clerk'], 'foodReport.approve': ['manager'], 'foodReport.return': ['manager'], 'foodReport.cancel': ['clerk'],
   'sale.collect': ['clerk'], 'production.save': ['clerk'], 'member.save': ['director'],
@@ -797,6 +821,8 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
   next.coffeeEntries ??= [];
   next.hassEntries ??= [];
   next.livestockEntries ??= [];
+  next.livestockPrices ??= [];
+  next.feedEntries ??= [];
   next.teaInputEntries ??= [];
   const now = clockTime.toISOString();
   const clock = casualClock(clockTime);
@@ -834,6 +860,31 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
     case 'coffee.approve':
     case 'coffee.return':
     case 'coffee.cancel': { const result = applyCoffeeAction(next, action, actor, clockTime); audit(result.before,result.after); break; }
+    case 'livestock.price': {
+      const product = payload.product as Product;
+      if (typeof product !== 'string' || !Object.hasOwn(products, product)) fail('Choose a livestock product.');
+      const effectiveFrom = date(payload.effectiveFrom, 'Effective date');
+      if (product === 'eggs' && payload.priceUnit !== 'tray')
+        fail('Enter the selling price per full tray. Refresh the price form and try again.');
+      const animalId = text(payload.animalId, 'Animal or batch', false) || undefined;
+      const animal = animalId ? animalRegister(next.livestockEntries, effectiveFrom)
+        .find(a => a.id === animalId && a.species === product && a.count > 0) : undefined;
+      if (animalId && !animal) fail('Choose a registered animal or batch available on the effective date.');
+      const previous = sellingPrice(next.livestockPrices, product, effectiveFrom, animalId);
+      const unitPrice = payload.unitPrice === null && animalId ? null : numeric(payload.unitPrice, 'Selling price', 0, true);
+      if (unitPrice === null && !previous?.animalId) fail('This animal or batch already uses the product price.');
+      if (previous && previous.animalId === animalId && previous.effectiveFrom === effectiveFrom && previous.unitPrice === unitPrice)
+        fail('This price is already set for that date.');
+      const price: LivestockPrice = {
+        id: id('livestock_price'), product, animalId, animalLabel: animal && animalLabel(animal),
+        ...(product === 'eggs' && { priceUnit: 'tray' as const }),
+        effectiveFrom, unitPrice, sequence: next.livestockPrices.length + 1, note: text(payload.note, 'Price note', false),
+        recordedAt: now, recordedBy: actorId, recordedName: actorName,
+      };
+      next.livestockPrices.push(price);
+      audit(previous, price);
+      break;
+    }
     case 'livestock.record':
     case 'livestock.handover': {
       const entries = next.livestockEntries;
@@ -862,8 +913,20 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
         entry.quantity = numeric(payload.quantity, 'Quantity', product === 'milk' ? 3 : 0, kind !== 'production');
         if (kind === 'sale') {
           entry.buyer = text(payload.buyer, 'Buyer', true, 100);
-          entry.unitPrice = numeric(payload.unitPrice, 'Unit price', 0, true);
-          entry.total = earning(entry.quantity, entry.unitPrice);
+          const animalId = animal && typeof payload.animalId === 'string' ? payload.animalId : undefined;
+          const price = sellingPrice(next.livestockPrices, product, entry.date, animalId);
+          if (!price?.unitPrice) fail('Ask the manager to set a selling price for this product and date.');
+          if ((payload.priceId !== undefined && payload.priceId !== price.id) ||
+              (payload.unitPrice !== undefined && payload.unitPrice !== price.unitPrice))
+            fail('The selling price does not match the manager’s price. Refresh and review the sale.');
+          entry.priceId = price.id;
+          entry.unitPrice = price.unitPrice;
+          if (product === 'eggs') {
+            if (entry.quantity % EGGS_PER_TRAY !== 0) fail('Egg sales require full trays of ' + EGGS_PER_TRAY + ' eggs.');
+            entry.priceUnit = 'tray';
+          }
+          const unitsSold = product === 'eggs' ? entry.quantity / EGGS_PER_TRAY : entry.quantity;
+          entry.total = earning(unitsSold, entry.unitPrice);
           if (!entry.total) fail('Sale value must be at least one shilling.');
         }
       }
@@ -925,6 +988,68 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
     case 'hass.approve':
     case 'hass.return':
     case 'hass.cancel': { const result = applyHassAction(next, action, actor, clockTime); audit(result.before, result.after); break; }
+    case 'feed.save':
+    case 'feed.approve':
+    case 'feed.return':
+    case 'feed.cancel': {
+      const old = existing(next.feedEntries, payload.id, 'Feed record');
+      if (old && (old.status === 'approved' || old.status === 'cancelled')) fail('This feed record is closed.');
+      if (old && payload.expectedVersion !== old.version) fail('This record changed. Refresh and review it again.');
+      if (action.type === 'feed.save') {
+        const kind = payload.kind;
+        if (kind !== 'opening' && kind !== 'purchase' && kind !== 'feeding') fail('Choose opening stock, a purchase or feeding.');
+        if (kind === 'feeding' && (typeof payload.session !== 'string' || !Object.hasOwn(feedingSessions, payload.session)))
+          fail('Choose morning, afternoon or evening for the feeding session.');
+        const session = kind === 'feeding' ? payload.session as FeedingSession : undefined;
+        if (old && kind !== old.kind) fail('Cancel the old record before changing its kind.');
+        const received = actualDate(payload.date, today, 'Stock date');
+        if (old) assertPreviousDraftWeek(old.date, received, clockTime, 'This feed draft');
+        const purchase = kind === 'purchase';
+        const supplier = purchase ? text(payload.supplier, 'Supplier', true, 150) : '';
+        const reference = text(payload.reference, 'Reference', purchase);
+        if (purchase && !transactionKey(reference)) fail('Enter an invoice or receipt reference.');
+        if (!Array.isArray(payload.lines) || !payload.lines.length || payload.lines.length > 100) fail('Include between 1 and 100 feed items.');
+        const lines = payload.lines.map(line => feedLine(line, kind, received));
+        const total = numeric(sumMoney(lines.map(line => line.amount)), 'Feed cost', 0, purchase);
+        const entry: FeedEntry = {
+          id: old?.id ?? id('feed'), version: id('feed_version'), date: received, kind, session, supplier, reference,
+          lines, total, status: 'pending', recordedBy: old?.recordedBy ?? actorId,
+          recordedByName: old?.recordedByName ?? actorName, recordedAt: old?.recordedAt ?? now,
+          updatedBy: actorId, updatedByName: actorName, updatedAt: now,
+        };
+        checkFeedConflicts(next, entry);
+        put(next.feedEntries, entry);
+        audit(old, entry);
+        break;
+      }
+      if (!old) fail('Select a feed record.');
+      const cancel = action.type === 'feed.cancel';
+      if (!cancel && (old.status !== 'pending' || old.recordedBy === actorId || old.updatedBy === actorId))
+        fail('Only a different manager can review a pending feed record.');
+      const approve = action.type === 'feed.approve';
+      const entry: FeedEntry = {
+        ...old, version: id('feed_version'), status: approve ? 'approved' : cancel ? 'cancelled' : 'returned',
+        reviewedAt: now, reviewedBy: actorId, reviewedByName: actorName,
+        reviewNote: approve ? undefined : text(payload.reason, 'Reason', true, 500),
+      };
+      if (approve) checkFeedConflicts(next, entry);
+      let expense: Expense | undefined;
+      if (approve && entry.kind === 'purchase') {
+        entry.expenseId = id('expense');
+        expense = {
+          id: entry.expenseId, date: entry.date, supplier: entry.supplier, reference: entry.reference,
+          category: 'inputs', crop: 'shared', asset: 'Animal feeds', amount: entry.total, paid: 0,
+          description: 'Animal feeds · ' + entry.lines.map(l => l.product + ' (' + l.kg + ' kg)').join(', ').slice(0, 975),
+          recordedBy: entry.recordedBy, recordedByName: entry.recordedByName, recordedAt: entry.recordedAt,
+          updatedBy: entry.updatedBy, updatedByName: entry.updatedByName, updatedAt: entry.updatedAt,
+          approvedBy: actorId, approvedByName: actorName, approvedAt: now, version: id('expense_version'),
+        };
+        next.expenses.push(expense);
+      }
+      put(next.feedEntries, entry);
+      audit(old, entry, expense);
+      break;
+    }
     case 'teaInput.save':
     case 'teaInput.approve':
     case 'teaInput.return':
@@ -1531,6 +1656,8 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       // A duplicate invoice would otherwise acquire a second ID and could
       // bypass the per-invoice claim check on the next requisition.
       const invoiceKey = transactionKey(entry.reference);
+      if (feedInvoiceExists(next, entry.supplier, entry.reference))
+        fail('This invoice is already in Animal feeds. Approval creates its supplier expense automatically.');
       if (invoiceKey && next.expenses.some(e => e.id !== entry.id && e.date === entry.date &&
         e.amount === entry.amount && e.supplier.trim().toUpperCase() === entry.supplier.toUpperCase() &&
         transactionKey(e.reference) === invoiceKey))
@@ -1600,21 +1727,26 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       put(next.production, entry); audit(old, entry); break;
     }
     case 'member.save': {
+      if (!actor.isOwner) fail('Only the estate owner can manage accounts.');
       const email = text(payload.email, 'Member email', true, 254).toLocaleLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('Enter a valid email address.');
+      if (actor.email.toLowerCase() === email) fail('The estate owner must retain active director access.');
       const roles = array(payload.roles, 'Member roles');
       if (roles.some(role => !ROLES.includes(role as Role)) || new Set(roles).size !== roles.length) fail('Choose valid, nonduplicate member roles.');
       const active = bool(payload.active, true, 'Member active status');
-      if (active && !roles.length) fail('An active member needs at least one role.');
       const old = next.members.find(member => member.email.toLocaleLowerCase() === email);
-      const assignedTeam = payload.team === undefined || payload.team === null || payload.team === '' ? undefined : team(payload.team);
-      if (active && roles.includes('supervisor') && !assignedTeam) fail('Assign a team to a supervisor account.');
-      const entry: Member = { ...(old?.authUserId && { authUserId: old.authUserId }), email, name: text(payload.name, 'Member name', true, 150), roles: roles as Role[], team: assignedTeam, active };
-      const retainsDirector = active && entry.roles.includes('director');
-      if (actor.isOwner && email === actor.email.toLocaleLowerCase() && !retainsDirector) fail('The estate owner must retain active director access.');
-      const wasDirector = (old?.active && old.roles.includes('director')) || (email === actor.email.toLocaleLowerCase() && actor.roles.includes('director'));
-      const otherDirector = next.members.some(member => member.email.toLocaleLowerCase() !== email && member.active && member.roles.includes('director'));
-      if (wasDirector && !retainsDirector && !otherDirector) fail('Keep at least one active director account before removing director access.');
+      if (!active && !old) fail('Select an existing account to suspend.');
+      const entry: Member = !active && old ? { ...old, active:false } : {
+        ...(old?.authUserId && { authUserId: old.authUserId }), email, name: text(payload.name, 'Member name', true, 150), roles: roles as Role[], active,
+      };
+      if (active) {
+        const slot = estateRole(entry);
+        entry.accessSince = old?.active ? old.accessSince : clockTime.getTime();
+        if (!slot) fail('Select one account role, manager or clerk. Supervisors use paper books.');
+        if (old?.active && estateRole(old) !== slot) fail('Suspend the old assignment before changing roles.');
+        if (next.members.some(m => m !== old && m.active && estateRole(m) === slot))
+          fail('An active ' + slot + ' already exists. Suspend that account before assigning a replacement.');
+      }
       if (old) next.members[next.members.indexOf(old)] = entry; else next.members.push(entry);
       audit(old, entry); break;
     }

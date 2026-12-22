@@ -5,11 +5,12 @@ import type { Change } from './online-store';
 import { ApiError, response, checkOrigin } from './http';
 import { emptyState, getWeek, applyAction, requisitionsForWeek } from './domain';
 import type { Action, Actor, EstateState } from './types';
+import { hasSeat } from './account-access';
 
 export { identity } from './auth';
 export { ApiError, response, failure, checkOrigin } from './http';
 type StateRow = { id: string; owner_id: string; revision: number; last_write_id: string };
-const collections = ['people', 'attendance', 'weighings', 'rates', 'deliveries', 'dailyPluckingReports', 'morningPluckerMarks', 'morningPluckerReports', 'receipts', 'weeks', 'cash', 'payments', 'counts', 'expenses', 'foodEntries', 'foodDailyReports', 'coffeeEntries', 'hassEntries', 'livestockEntries', 'teaInputEntries', 'sales', 'production', 'audit', 'members'] as const;
+const collections = ['people', 'attendance', 'weighings', 'rates', 'deliveries', 'dailyPluckingReports', 'morningPluckerMarks', 'morningPluckerReports', 'receipts', 'weeks', 'cash', 'payments', 'counts', 'expenses', 'foodEntries', 'foodDailyReports', 'coffeeEntries', 'hassEntries', 'livestockEntries', 'livestockPrices', 'feedEntries', 'teaInputEntries', 'sales', 'production', 'audit', 'members'] as const;
 const recordKey = (collection: string, record: Record<string, unknown>) => String(collection === 'weeks' ? record.weekStart : collection === 'members' ? String(record.email).toLowerCase() : record.id);
 const canonical = (value: unknown): string => JSON.stringify(value, (_, entry) => entry && typeof entry === 'object' && !Array.isArray(entry) ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]])) : entry);
 type RecordedOperation = { id: string; actor_id: string; action_type: string; payload_json: string };
@@ -41,7 +42,9 @@ export async function estate(request: Request) {
     state.members.unshift({ email: user.email, name: 'Estate director', active: true, roles: ['director'], authUserId: user.id });
   const member = state.members.find(m => m.email.toLowerCase() === user.email && m.active);
   const isOwner = row.owner_id === user.id;
-  if (!isOwner && !member) throw new ApiError('Your account has not been assigned an estate role. Ask the director to add it.', 403);
+  if (!isOwner && (!member || !hasSeat(state.members, user.email) ||
+    (online && (member.accessSince || 0) > (user.signedInAt || 0))))
+    throw new ApiError('Your account or assignment changed. Sign in again or contact the director.', 403);
   // An account with director access cannot additionally act as clerk or manager.
   // Previous combined-role owner accounts are retained, but their effective role
   // is director-only; use distinct sign-ins for recording and approvals.
@@ -91,6 +94,9 @@ export async function mutate(request: Request) {
   const attempt = crypto.randomUUID();
   const before: Change[] = [], after: Change[] = [], orders: Change[] = [];
   const statements = db ? [db.prepare('UPDATE estate_state SET revision = revision + 1, last_write_id = ?, updated_at = ? WHERE id = ? AND revision = ?').bind(attempt, now, 'horte', current.revision)] : [];
+  if (db && body.action.type === 'member.save' && body.action.payload.active === false) {
+    statements.push(db.prepare("DELETE FROM auth_sessions WHERE user_id IN (SELECT id FROM auth_users WHERE email = ? COLLATE NOCASE) AND EXISTS (SELECT 1 FROM estate_state WHERE id='horte' AND last_write_id = ?)").bind(String(body.action.payload.email).trim(), attempt));
+  }
   for (const collection of collections) {
     const oldMap = new Map((current.state[collection] as unknown as Record<string, unknown>[]).map(record => [recordKey(collection, record), JSON.stringify(record)]));
     const newMap = new Map((next[collection] as unknown as Record<string, unknown>[]).map(record => [recordKey(collection, record), JSON.stringify(record)]));

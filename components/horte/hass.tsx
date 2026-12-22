@@ -269,7 +269,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
             </Button>
           </div>
           <Help>
-            Choose products assigned to Hass on Inputs. Manager approval deducts the quantity from shared stock.
+            Choose products assigned to Hass in Store. Manager approval deducts the quantity from shared stock.
             Harvests are recorded separately.
           </Help>
         </div>
@@ -703,7 +703,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
                 <Help>
                   {review.stockLinked
                     ? review.status === 'approved'
-                      ? 'Deducted from Inputs.'
+                      ? 'Deducted from Store.'
                       : 'This quantity leaves the shared store on approval.'
                     : 'Earlier record without a stock link. Edit pending entries to select a product before approval.'}
                 </Help>

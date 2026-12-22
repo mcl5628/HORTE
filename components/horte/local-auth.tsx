@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from 'react';
 import Image from 'next/image';
+import Link from 'next/link';
 import { AlertCircle, KeyRound, LoaderCircle, LogIn, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { Member, PageProps } from '@/lib/types';
 import { Badge, Button, Empty, Field, Help, Input, Modal, Panel } from './ui';
@@ -95,7 +96,8 @@ export function LocalAuth({ onAuthenticated, expired = false }: { onAuthenticate
         {status.setupRequired && <Field label="Confirm password"><Input name="confirmPassword" type="password" autoComplete="new-password" value={confirmation} onChange={event => setConfirmation(event.target.value)} required minLength={10} maxLength={256} disabled={busy} /></Field>}
         {error && <div className="help-note" role="alert" style={{ color: '#963b2e', background: '#fff5f0' }}><AlertCircle size={17} style={{ display: 'inline', verticalAlign: 'middle', marginRight: 6 }} />{error}</div>}
         <Button type="submit" disabled={busy} className="horte-auth-submit">{busy ? <LoaderCircle className="spin" /> : <LogIn />}{busy ? 'Opening your estate…' : status.setupRequired ? 'Create owner & open estate' : 'Sign in securely'}</Button>
-        <p className="horte-auth-hint">{status.setupRequired ? 'Keep this password somewhere safe. It is used only for this HORTE installation.' : status.online ? 'Use your Supabase password. For access, contact your estate director.' : 'Need help signing in? Ask your estate director to reset your password in Estate settings.'}</p>
+        {status.online && <Link className="link-button" href="/account">Forgot password?</Link>}
+        <p className="horte-auth-hint">{status.setupRequired ? 'Keep this password somewhere safe. It is used only for this HORTE installation.' : status.online ? 'Use your confirmed email. For access, contact the estate director.' : 'Need help signing in? Ask your estate director to reset your password in Estate settings.'}</p>
       </form>}
       <div className="horte-auth-form-bottom"><ShieldCheck size={16} /><span>{status.online ? 'Private online access' : 'Private local access'} · Uganda (EAT)</span></div>
     </section>

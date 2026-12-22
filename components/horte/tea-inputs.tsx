@@ -325,11 +325,11 @@ export function TeaInputsPage({
     <div className="stack tea-inputs-page">
       <PageHeading
         eyebrow={store ? 'ESTATE STORE' : 'TEA FIELD OPERATIONS'}
-        title={store ? 'Inputs' : 'Tea operations'}
+        title={store ? 'Store' : 'Tea operations'}
         description={
           store
             ? 'Manage one stock balance for Tea, Coffee and Hass.'
-            : 'Record tea applications by block. Manage supplies and field assignments on Inputs.'
+            : 'Record tea applications by block. Manage supplies and field assignments in Store.'
         }
       >
         {canRecord && (
@@ -531,7 +531,7 @@ export function TeaInputsPage({
                 ))}
               </div>
             ) : (
-              <Help>Use Inputs to add a product or assign it to Tea. A manager approves each change.</Help>
+              <Help>Use Store to add a product or assign it to Tea. A manager approves each change.</Help>
             )}
           </div>
         </Panel>

@@ -70,7 +70,7 @@ try {
   assert.equal(setup.response.status, 200, JSON.stringify(setup.data));
   let estate = await request('/api/state');
   assert.equal(estate.response.status, 200);
-  assert.deepEqual(estate.data.actor.roles, ['director', 'manager', 'clerk']);
+  assert.deepEqual(estate.data.actor.roles, ['director']);
   const saved = await request('/api/state', {
     operationId: randomUUID(), revision: estate.data.revision,
     action: { type: 'person.save', payload: { workerNo: '0007', name: 'HTTP Test Worker', kind: 'staff', staffRole: 'clerk', team: 'tea_pluckers', active: true } },
@@ -81,6 +81,7 @@ try {
   assert.equal(wrongOrigin.response.status, 403);
 
   const form = new FormData();
+  form.set('purpose', 'transfer');
   form.set('file', new Blob(['%PDF-1.4\n% HORTE HTTP fixture\n%%EOF'], { type: 'application/pdf' }), 'test-receipt.pdf');
   const uploaded = await fetch(origin + '/api/files', { method: 'POST', headers: { Origin: origin, Cookie: cookie }, body: form });
   const attachment = await uploaded.json();

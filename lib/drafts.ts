@@ -2,9 +2,10 @@ import type { Actor, EstateState, Team } from './types';
 import { addDays, prettyDate, weekDates, weekLabel } from './format';
 import { calculatePayroll, deliveryFieldKg, requisitionsForWeek, daysAfterPayroll } from './domain';
 import { FOOD_KIND_LABELS, FOOD_LABELS } from './food';
+import { feedTitle } from './feed';
 import { currentWorkWeek, workWeekOf } from './work-weeks';
 
-export type DraftKind = 'morning' | 'food' | 'coffee' | 'hass' | 'tea-input' | 'expense' | 'requisition' | 'payroll' | 'leaf' | 'receipt';
+export type DraftKind = 'morning' | 'food' | 'coffee' | 'hass' | 'tea-input' | 'feed' | 'expense' | 'requisition' | 'payroll' | 'leaf' | 'receipt';
 export interface DraftTarget {
   weekStart?: string; date?: string; recordId?: string; registerSection?: Team | 'staff';
   payrollTab?: 'forecast' | 'weekly' | 'payments' | 'cash';
@@ -15,7 +16,7 @@ export interface DraftItem {
   view: 'foods' | 'coffee' | 'hass' | 'tea-inputs' | 'inputs' | 'expenses' | 'payroll' | 'register' | 'tea'; target: DraftTarget;
 }
 export const DRAFT_KIND_LABELS: Record<DraftKind, string> = {
-  morning: 'Plucker morning attendance', food: 'Food records', coffee: 'Coffee records', hass: 'Hass operations', 'tea-input': 'Inputs', expense: 'Expenses', requisition: 'Pay requisitions',
+  morning: 'Plucker morning attendance', food: 'Food records', coffee: 'Coffee records', hass: 'Hass operations', 'tea-input': 'Crop inputs', feed: 'Animal feeds', expense: 'Expenses', requisition: 'Pay requisitions',
   payroll: 'Weekly payroll', leaf: 'Leaf reports', receipt: 'Factory receipts',
 };
 
@@ -26,6 +27,15 @@ export function previousWeekDrafts(state: EstateState, actor: Actor, now = new D
   const oldDate = (date: string) => workWeekOf(date) < current;
   const add = (item: DraftItem) => { if (item.weekStart < current) drafts.push(item); };
 
+  for (const entry of state.feedEntries ?? []) {
+    if (!['pending', 'returned'].includes(entry.status) || !oldDate(entry.date)) continue;
+    const weekStart = workWeekOf(entry.date);
+    add({ id: 'feed:' + entry.id, sourceId: entry.id, kind: 'feed', weekStart, date: entry.date,
+      title: [feedTitle(entry), entry.reference].filter(Boolean).join(' · '),
+      detail: entry.reviewNote || entry.lines.map(line => line.product).join(', '), amount: entry.total,
+      status: entry.status === 'returned' ? 'Needs correction' : 'Awaiting approval',
+      view: 'inputs', target: { weekStart, date: entry.date, recordId: entry.id } });
+  }
   for (const entry of state.foodEntries || []) {
     if (!['pending', 'returned'].includes(entry.status) || !oldDate(entry.date)) continue;
     const weekStart = workWeekOf(entry.date);

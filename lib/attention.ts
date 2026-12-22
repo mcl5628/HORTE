@@ -10,6 +10,7 @@ import { canApproveFoodDailyReport } from './food-daily-report';
 import { coffeeCanRecord, coffeeCanApprove } from './coffee';
 import { hassCanRecord, hassCanApprove } from './hass';
 import { canReview } from './livestock';
+import { feedBalances, feedTitle } from './feed';
 import { teaCanApprove, teaCanRecord, estateStock, lowStock } from './tea-inputs';
 import { morningPluckerReport, morningPluckerRoster } from './morning-pluckers';
 
@@ -51,9 +52,26 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
     .filter(lowStock)
     .map<AttentionItem>(stock => ({ id: `tea-low:${encodeURIComponent(stock.key)}`, title: `${stock.product} needs restocking`,
       detail: `${stock.balance.toFixed(3)} ${stock.unit} approved stock remaining; reorder threshold ${stock.reorderAt.toFixed(3)} ${stock.unit}. Pending deliveries do not count until approved.`,
-      view: 'inputs', actionLabel: 'Open Inputs', count: 1, severity: 'warning' }));
+      view: 'inputs', actionLabel: 'Open Store', count: 1, severity: 'warning' }));
   const isClerk = actor.roles.includes('clerk'), isManager = actor.roles.includes('manager');
   const mobile: AttentionItem[] = [];
+  for (const entry of state.feedEntries ?? []) {
+    if (!(isManager && entry.status === 'pending') && !(isClerk && entry.status === 'returned')) continue;
+    mobile.push({
+      id: 'feed-review:' + entry.version, title: entry.status === 'returned' ? 'Feed record needs correction' : 'Feed awaiting approval',
+      detail: [feedTitle(entry), prettyDate(entry.date), entry.reference, entry.reviewNote || entry.lines.map(l => l.product).join(', ')].filter(Boolean).join(' · '),
+      view: 'inputs', actionLabel: 'Review feed', count: 1, severity: 'warning', target: { recordId: entry.id },
+    });
+  }
+  for (const stock of feedBalances(state, stockDay)) {
+    if (!stock.low && !stock.expiredKg && !stock.expiringKg) continue;
+    const detail = [stock.availableKg + ' kg available'];
+    if (stock.low) detail.push('At or below reorder level');
+    if (stock.expiredKg) detail.push(stock.expiredKg + ' kg expired');
+    if (stock.expiringKg) detail.push(stock.expiringKg + ' kg expiring within 30 days');
+    mobile.push({ id: 'feed-stock:' + stock.key, title: stock.product + ' needs attention', detail: detail.join(' · '),
+      view: 'inputs', actionLabel: 'Open animal feeds', count: 1, severity: stock.expiredKg ? 'urgent' : 'warning', target: { recordId: 'feed_stock' } });
+  }
   const pendingLivestock = state.livestockEntries?.filter(entry => canReview(entry, actor)) || [];
   if (pendingLivestock.length) mobile.push({
     id: 'livestock-review', title: actor.roles.includes('director') ? 'Livestock proceeds awaiting receipt' : 'Livestock entries awaiting review',
@@ -166,7 +184,7 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
     }
     if (teaCanRecord(actor)) {
       const returned = (state.teaInputEntries || []).filter(entry => entry.status === 'returned' && belongsToWeek(entry.date));
-      add({ id: 'tea-input-returned', title: `${plural(returned.length, 'input entry', 'input entries')} returned for correction`, detail: 'Correct the input record and submit it again.', view: 'inputs', actionLabel: 'Open Inputs', count: returned.length, severity: 'warning', target: { weekStart: week, date: today, recordId: returned[0]?.id } });
+      add({ id: 'tea-input-returned', title: `${plural(returned.length, 'input entry', 'input entries')} returned for correction`, detail: 'Correct the input record and submit it again.', view: 'inputs', actionLabel: 'Open Store', count: returned.length, severity: 'warning', target: { weekStart: week, date: today, recordId: returned[0]?.id } });
     }
     if (coffeeCanRecord(actor)) {
       const returned = (state.coffeeEntries || []).filter(entry => entry.status === 'returned' && belongsToWeek(entry.date));

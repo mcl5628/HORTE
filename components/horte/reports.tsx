@@ -126,7 +126,7 @@ function EstateSummary({ r }: { r: EstateReport }) {
     ['Food', r.pending.food],
     ['Coffee', r.pending.coffee],
     ['Hass', r.pending.hass],
-    ['Inputs and tea', r.pending.storeAndTea],
+    ['Store and tea', r.pending.storeAndTea],
   ].filter(([, count]) => count);
   const matched = t.matchedFieldKg > 0;
   const staff = w.staff;

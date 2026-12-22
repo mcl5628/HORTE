@@ -136,7 +136,7 @@ async function fixture(t: TestContext) {
   await setupOwner();
   const memberships: (Member & Identity)[] = [
     { ...clerk, roles: ['clerk'], active: true },
-    { ...secondClerk, roles: ['clerk'], active: true },
+    { ...secondClerk, roles: ['clerk'], active: false },
     { ...manager, roles: ['manager'], active: true },
     { ...supervisor, roles: ['supervisor'], team: 'tea_pluckers', active: true },
   ];
@@ -152,6 +152,78 @@ async function fixture(t: TestContext) {
   db.seed('people', 'manager-person', { id: 'manager-person', workerNo: 'S-001', name: 'Cash Custodian', kind: 'staff', team: 'tea_casuals', staffRole: 'manager', active: true });
   return db;
 }
+function switchTestClerk(db: Awaited<ReturnType<typeof fixture>>, next: Identity) {
+  // Simulate a handover without advancing the revision under test.
+  for (const who of [clerk,secondClerk]) db.sqlite.prepare("UPDATE estate_records SET data_json=? WHERE collection='members' AND record_id=?")
+    .run(JSON.stringify({email:who.email,name:who.name,roles:['clerk'],active:who===next}),who.email);
+}
+test('feed and its single approved supplier expense survive reopening together', async t => {
+  const db = await fixture(t);
+  const date = (await read(clerk)).body.actor.today!;
+  const payload = { date, kind: 'purchase', supplier: 'Mill', reference: 'F-4',
+    lines: [{ group: 'poultry', product: 'Chick mash', unit: 'bag', quantity: 2, kgPerBag: 25, price: 85000 }] };
+  const result = await save(clerk, { type: 'feed.save', payload }, db.revision());
+  assert.equal(result.status, 200);
+  const { id, version } = result.body.state.feedEntries![0];
+  const approve = { type: 'feed.approve', payload: { id, expectedVersion: version } };
+  assert.equal((await save(manager, approve, db.revision())).status, 200);
+  assert.equal((await save(manager, approve, db.revision())).status, 400);
+  const feeding = await save(clerk, { type: 'feed.save', payload: { kind: 'feeding', date, session: 'morning',
+    lines: [{ group: 'poultry', product: 'Chick mash', unit: 'kg', quantity: 1.25 }] } }, db.revision());
+  assert.equal(feeding.status, 200);
+  const issue = feeding.body.state.feedEntries!.find(e => e.kind === 'feeding')!;
+  assert.equal((await save(manager, { type: 'feed.approve', payload: { id: issue.id, expectedVersion: issue.version } }, db.revision())).status, 200);
+  closeDatabase(db.directory);
+  const state = (await read(owner)).body.state;
+  const entry = state.feedEntries!.find(e => e.id === id)!;
+  assert.equal(state.feedEntries!.find(e => e.id === issue.id)?.status, 'approved');
+  assert.equal(state.feedEntries!.find(e => e.id === issue.id)?.session, 'morning');
+  assert.equal(entry.reviewedBy, manager.id);
+  assert.equal(entry.lines[0].kg, 50);
+  assert.deepEqual(state.expenses.filter(e => e.id === entry.expenseId).map(e => e.amount), [170000]);
+});
+test('manager prices survive reopening and apply to clerk sales without trusting the submitted price', async t => {
+  const db = await fixture(t);
+  const date = (await read(clerk)).body.actor.today!;
+  const price = { type: 'livestock.price', payload: { product: 'milk', effectiveFrom: date, unitPrice: 2300 } };
+  assert.notEqual((await save(clerk, price, db.revision())).status, 200);
+  assert.equal((await save(manager, price, db.revision())).status, 200);
+  const opening = await save(clerk, { type: 'livestock.record', payload: { date, kind: 'opening', product: 'milk', quantity: 10 } }, db.revision());
+  const id = opening.body.state.livestockEntries![0].id;
+  assert.equal((await save(manager, { type: 'livestock.review', payload: { id, decision: 'approve' } }, db.revision())).status, 200);
+  closeDatabase(db.directory);
+  const reopened = (await read(owner)).body;
+  const prices = reopened.state.livestockPrices!;
+  assert.equal(prices[0].unitPrice, 2300);
+  const payload = { date, kind: 'sale', product: 'milk', quantity: 2.5, buyer: 'Shop', priceId: prices[0].id };
+  assert.equal((await save(clerk, { type: 'livestock.record', payload: { ...payload, unitPrice: 2000 } }, reopened.revision)).status, 400);
+  const result = await save(clerk, { type: 'livestock.record', payload }, reopened.revision);
+  assert.equal(result.status, 200);
+  const sale = result.body.state.livestockEntries!.find(e => e.kind === 'sale')!;
+  assert.equal(sale.priceId, prices[0].id);
+  assert.equal(sale.total, 5750);
+});
+test('one laying batch retains separate daily collection intervals across a restart', async t => {
+  const db = await fixture(t);
+  const date = (await read(clerk)).body.actor.today!;
+  const record = (payload: Record<string, unknown>) =>
+    save(clerk, { type: 'livestock.record', payload: { date, ...payload } }, db.revision());
+  const approval = (id: string) => save(manager, { type: 'livestock.review', payload: { id, decision: 'approve' } }, db.revision());
+  const batch = await record({ kind: 'register', product: 'birds', code: 'L-1', stage: 'layer', count: 60, source: 'opening' });
+  const animalId = batch.body.state.livestockEntries![0].id;
+  assert.equal((await approval(animalId)).status, 200);
+  const eggs = { kind: 'production', product: 'eggs', animalId, quantity: 12 };
+  for (const session of ['morning', 'afternoon', 'evening']) {
+    const result = await record({ ...eggs, session });
+    assert.equal(result.status, 200);
+    assert.equal((await approval(result.body.state.livestockEntries!.find(e => e.session === session)!.id)).status, 200);
+  }
+  assert.equal((await record({ ...eggs, session: 'afternoon' })).status, 400);
+  closeDatabase(db.directory);
+  const entries = (await read(owner)).body.state.livestockEntries!.filter(e => e.animalId === animalId && e.status === 'approved');
+  assert.deepEqual(entries.map(e => e.session).sort(), ['afternoon', 'evening', 'morning']);
+  assert.equal(entries.reduce((n,e) => n + e.quantity!, 0), 36);
+});
 test('livestock approvals survive reopening and stay out of supervisor responses', async t => {
   const db = await fixture(t);
   const date = (await read(clerk)).body.actor.today!;
@@ -169,9 +241,9 @@ test('livestock approvals survive reopening and stay out of supervisor responses
   const saved = (await read(owner)).body.state.livestockEntries!;
   assert.equal(saved.find(e => e.id === id)?.reviewedBy, manager.id);
   assert.equal(saved.find(e => e.animalId === id)?.quantity, 4.5);
-  assert.deepEqual((await read(supervisor)).body.state.livestockEntries, []);
+  assert.equal((await read(supervisor)).status,401);
 });
-test('only the manager saves a working week and supervisors can see the schedule without payroll details', async t => {
+test('only the manager saves a working week and book supervisors have no access', async t => {
   const db = await fixture(t);
   const weekStart = addDays(mondayOf((await read(manager)).body.actor.today!), 7);
   const days = ['work', 'holiday', 'work', 'work', 'closed', 'closed'];
@@ -182,10 +254,7 @@ test('only the manager saves a working week and supervisors can see the schedule
   assert.deepEqual(week.calendar?.days, days);
   assert.equal((await read(manager)).body.state.audit[0].action, 'calendar.save');
   assert.equal((await save(manager, rate(), db.revision())).status, 200);
-  const view = (await read(supervisor)).body.state;
-  assert.deepEqual(getWeek(view, weekStart).calendar, week.calendar);
-  assert.deepEqual(view.rates, []);
-  assert.deepEqual(view.audit, []);
+  assert.equal((await read(supervisor)).status,401);
 });
 
 test('director adds active manager and clerk staff records independently of sign-in roles', async t => {
@@ -195,7 +264,7 @@ test('director adds active manager and clerk staff records independently of sign
     type: 'person.save', payload: { workerNo, name: 'New ' + staffRole, staffRole, kind: 'staff', team: 'coffee' },
   });
   for (const actor of [clerk, manager, supervisor]) {
-    assert.equal((await save(actor, add('S-801', 'Manager'), db.revision())).status, 400);
+    assert.equal((await save(actor, add('S-801', 'Manager'), db.revision())).status, actor === supervisor ? 401 : 400);
   }
   assert.equal((await save(owner, add('S-801', 'Manager'), db.revision())).status, 200);
   assert.equal((await save(owner, add('S-802', 'Clerk'), db.revision())).status, 200);
@@ -273,7 +342,7 @@ test('Mobile Money proof, director send, manager acknowledgement and linked cler
   assert.equal(received.length, 1);
   assert.equal(received[0].attachmentId, attachmentId);
   const transferId = received[0].id;
-  assert.equal(getWeek((await read(supervisor)).body.state, weekStart).transfers, undefined);
+  assert.equal((await read(supervisor)).status,401);
   const ack = { type: 'transfer.acknowledge', payload: { weekStart, transferId, amount: 30000 } };
   assert.equal((await save(owner, ack, db.revision())).status, 400);
   assert.equal((await save(clerk, ack, db.revision())).status, 400);
@@ -487,22 +556,22 @@ test('local attachments are persisted privately and require permitted session ro
   assert.equal(existsSync(join(db.directory, 'uploads', uploaded.body.id)), true);
   const context = { params: Promise.resolve({ id: uploaded.body.id }) };
   assert.equal((await fileGET(request(null), context)).status, 401);
-  assert.equal((await fileGET(request(supervisor), context)).status, 403);
+  assert.equal((await fileGET(request(supervisor), context)).status, 401);
   const downloaded = await fileGET(request(manager), context);
   assert.equal(downloaded.status, 200);
   assert.equal(downloaded.headers.get('cache-control'), 'private, no-store');
   assert.match(downloaded.headers.get('content-security-policy')!, /sandbox/);
   assert.equal(await downloaded.text(), '%PDF-1.4 test receipt');
   const blocked = await filePOST(new Request('https://horte.test/api/files', { method: 'POST', headers: { Origin: 'https://horte.test', Cookie: supervisor.cookie! }, body: form }));
-  assert.equal(blocked.status, 403);
+  assert.equal(blocked.status, 401);
 });
 
 test('stored roles control writes and request-supplied actors cannot elevate permissions', async t => {
   const db = await fixture(t);
   for (const [identity, action] of [[clerk, rate()], [manager, cash()], [supervisor, rate()]] as const) {
     const denied = await save(identity, action, 0, crypto.randomUUID(), { actor: { ...identity, roles: ['director', 'manager', 'clerk'] }, roles: ['manager', 'clerk'] });
-    assert.equal(denied.status, 400);
-    assert.match(denied.body.error!, /role does not permit/);
+    assert.equal(denied.status, identity === supervisor ? 401 : 400);
+    if (identity !== supervisor) assert.match(denied.body.error!, /role does not permit/);
   }
   assert.equal(db.revision(), 0);
   assert.equal(db.rowCount('audit_log'), 0);
@@ -515,28 +584,16 @@ test('stored roles control writes and request-supplied actors cannot elevate per
   assert.equal(db.rowCount('estate_records', 'cash'), 1);
 });
 
-test('supervisor reads expose only their team and exclude cash, rates and other members', async t => {
+test('legacy supervisor sessions are denied, and ambiguous old clerk seats require owner review', async t => {
   const db = await fixture(t);
-  db.seed('people', 'tea-worker', { id: 'tea-worker', workerNo: '0001', name: 'Tea Worker', kind: 'casual', team: 'tea_pluckers', active: true });
-  db.seed('people', 'coffee-worker', { id: 'coffee-worker', workerNo: '0002', name: 'Coffee Worker', kind: 'casual', team: 'coffee', active: true });
-  db.seed('attendance', 'tea-attendance', { id: 'tea-attendance', personId: 'tea-worker', date: '2020-01-06', team: 'tea_pluckers', status: 'present', source: 'Book 1' });
-  db.seed('attendance', 'coffee-attendance', { id: 'coffee-attendance', personId: 'coffee-worker', date: '2020-01-06', team: 'coffee', status: 'present', source: 'Book 2' });
-  db.seed('weighings', 'tea-weighing', { id: 'tea-weighing', workerId: 'tea-worker', date: '2020-01-06', round: 'AM', kg: 25, block: 'T1', source: 'Book 1' });
-  db.seed('dailyPluckingReports', 'tea-report', {id:'tea-report',date:'2020-01-06',weekStart:'2020-01-06',deliveryId:'tea-delivery',totalKg:25,rows:[{workerId:'tea-worker',workerNo:'0001',name:'Tea Worker',kg:25}],source:'Book 1',createdAt:'2020-01-06T14:00:00Z',createdBy:clerk.id,createdByName:clerk.name});
-  assert.equal((await save(clerk, cash(), 0)).status, 200);
-  assert.equal((await save(manager, rate(), 1)).status, 200);
-  const view = await read(supervisor);
-  assert.equal(view.status, 200);
-  assert.deepEqual(view.body.actor.roles, ['supervisor']);
-  assert.deepEqual(view.body.state.people.map(person => person.id), ['tea-worker']);
-  assert.deepEqual(view.body.state.attendance.map(entry => entry.id), ['tea-attendance']);
-  assert.deepEqual(view.body.state.weighings.map(entry => entry.id), ['tea-weighing']);
-  assert.deepEqual(view.body.state.dailyPluckingReports?.map(entry=>entry.id), ['tea-report']);
-  assert.equal(view.body.state.deliveries.length,0);
-  assert.equal(view.body.state.cash.length, 0);
-  assert.equal(view.body.state.rates.length, 0);
-  assert.equal(view.body.state.audit.length, 0);
-  assert.deepEqual(view.body.state.members.map(member => member.email), [supervisor.email]);
+  assert.equal((await read(supervisor)).status,401);
+  assert.equal((await authPOST(request(null,{action:'login',email:supervisor.email,password:PASSWORD}))).status,401);
+  db.sqlite.prepare("UPDATE estate_records SET data_json=json_set(data_json,'$.active',json('true')) WHERE collection='members' AND record_id=?").run(secondClerk.email);
+  for (const who of [clerk,secondClerk]) assert.equal((await read(who)).status,401);
+  const suspend = {type:'member.save',payload:{email:secondClerk.email,active:false,roles:['clerk']}};
+  assert.equal((await save(owner,suspend,db.revision())).status,200);
+  assert.equal((await read(clerk)).status,200);
+  assert.equal((await read(secondClerk)).status,401);
 });
 
 test('cross-origin mutations are rejected before any estate write', async t => {
@@ -614,7 +671,7 @@ test('an operation ID cannot be reused for a different payload, action or authen
   const attempts = [
     await save(clerk, cash(90_000), 0, operationId),
     await save(clerk, { type: 'expense.save', payload: cash().payload }, 0, operationId),
-    await save(secondClerk, cash(), 0, operationId),
+    await save(manager, cash(), 0, operationId),
   ];
   for (const attempt of attempts) {
     assert.equal(attempt.status, 409);
@@ -650,7 +707,7 @@ test('a stale different-ID request is rejected without overwriting a committed c
 test('concurrent distinct operations at the same revision commit only one complete transaction', { timeout: 5_000 }, async t => {
   const db = await fixture(t);
   db.synchronizeNextReplayLookups();
-  const responses = await Promise.all([save(clerk, cash(30_000), 0), save(secondClerk, cash(70_000), 0)]);
+  const responses = await Promise.all([save(clerk, cash(30_000), 0), save(clerk, cash(70_000), 0)]);
   assert.deepEqual(responses.map(response => response.status).sort(), [200, 409]);
   assert.deepEqual(db.casChanges, [1, 0]);
   const successful = responses.find(response => response.status === 200)!;
@@ -856,7 +913,7 @@ test('approved requisition PDF is protected by authenticated manager role, not a
   const download=async(identity:Identity|null)=>requisitionGET(new Request(`https://horte.test/api/requisition?week=${weekStart}`,{headers:identity?.cookie?{Cookie:identity.cookie}:{}}));
   assert.equal((await download(null)).status,401);
   assert.equal((await download(clerk)).status,403);
-  assert.equal((await download(supervisor)).status,403);
+  assert.equal((await download(supervisor)).status,401);
   assert.equal((await download(manager)).status,404);
   const current=await read(manager);const approval=await save(manager,{type:'requisition.approve',payload:{weekStart,id:req.id}},current.body.revision);
   assert.equal(approval.status,200,JSON.stringify(approval.body));
@@ -929,14 +986,16 @@ test('director does not receive a requisition in authenticated API until the man
 test('authenticated expense approvals lock the exact version and separate recording from review',async t=>{
  const db=await fixture(t),initial=await read(clerk),date=initial.body.actor.today!;
  const payload={date,crop:'shared',category:'fuel',asset:'Tractor',supplier:'Supplier',description:'Diesel invoice',amount:50000,reference:'INV-01'};
- for(const actor of [manager,supervisor,owner]){const denied=await save(actor,{type:'expense.save',payload},0);assert.equal(denied.status,400);}
+ for(const actor of [manager,supervisor,owner]){const denied=await save(actor,{type:'expense.save',payload},0);assert.equal(denied.status,actor===supervisor?401:400);}
  const created=await save(clerk,{type:'expense.save',payload:{...payload,approvedAt:'forged',approvedBy:manager.id}},0);assert.equal(created.status,200);const first=created.body.state.expenses[0];assert.equal(first.approvedAt,undefined);assert.equal(first.recordedBy,clerk.id);
  const pendingPay=await save(clerk,{type:'expense.pay',payload:{id:first.id,amount:1,reference:'Attempt'}},1);assert.equal(pendingPay.status,400);assert.match(pendingPay.body.error||'',/manager must approve/);
  const deniedEdit=await save(manager,{type:'expense.save',payload:{...payload,id:first.id,expectedVersion:first.version,amount:1}},1);assert.equal(deniedEdit.status,400);
+  switchTestClerk(db, secondClerk);
  const edit=await save(secondClerk,{type:'expense.save',payload:{...payload,id:first.id,expectedVersion:first.version,amount:60000}},1);assert.equal(edit.status,200);const updated=edit.body.state.expenses[0];assert.equal(updated.updatedBy,secondClerk.id);assert.equal(updated.recordedBy,clerk.id);
+  switchTestClerk(db, clerk);
  const oldApproval=await save(manager,{type:'expense.approve',payload:{id:first.id,expectedVersion:first.version}},2);assert.equal(oldApproval.status,400);assert.match(oldApproval.body.error||'',/changed since review/);
  const approval={type:'expense.approve',payload:{id:first.id,expectedVersion:updated.version}};
- for(const actor of [clerk,secondClerk,supervisor])assert.equal((await save(actor,approval,2)).status,400);
+ for(const actor of [clerk,secondClerk,supervisor])assert.equal((await save(actor,approval,2)).status,actor===clerk?400:401);
  assert.equal(db.revision(),2);
  const accepted=await save(manager,approval,2);assert.equal(accepted.status,200);assert.equal(accepted.body.state.expenses[0].approvedBy,manager.id);assert.equal(accepted.body.state.expenses[0].amount,60000);
  assert.equal((await save(manager,approval,3)).status,400);
@@ -967,7 +1026,9 @@ test('authenticated payment desk confirms the exact full approved balance once a
  const operationId=crypto.randomUUID(), revision=db.revision();
  const accepted=await save(clerk,action,revision,operationId);assert.equal(accepted.status,200);assert.equal(accepted.body.state.payments.length,1);assert.equal(accepted.body.state.payments[0].amount,25000);
  const replay=await save(clerk,action,revision,operationId);assert.equal(replay.status,200);assert.equal(replay.body.replayed,true);
+  switchTestClerk(db, secondClerk);
  const repeat=await save(secondClerk,action,db.revision());assert.notEqual(repeat.status,200);
+  switchTestClerk(db, clerk);
  assert.equal(db.rowCount('estate_records','payments'),1);assert.equal(db.records<{amount:number,recordedBy:string}>('payments')[0].recordedBy,clerk.id);
  const refreshed=await read(manager);assert.equal(refreshed.body.state.payments.length,1);assert.equal(refreshed.body.state.weeks.find(w=>w.weekStart===start)?.final?.total,25000);
 });
@@ -983,7 +1044,9 @@ test('food approval persists exact reviewed stock, rejects stale edits and prese
   const draft = created.body.state.foodEntries![0];
   assert.equal(draft.status,'pending'); assert.equal(draft.recordedBy,clerk.id);
   assert.equal(draft.approvedBy,undefined); assert.equal(foodBalances(created.body.state)[0].balanceKg,0);
+  switchTestClerk(db, secondClerk);
   const edited = await save(secondClerk,{type:'food.save',payload:{...foodPayload({quantityKg:30}),id:draft.id,expectedVersion:draft.version}},db.revision());
+  switchTestClerk(db, clerk);
   assert.equal(edited.status,200,edited.body.error);
   const revised = edited.body.state.foodEntries![0];
   assert.notEqual(revised.version,draft.version); assert.equal(revised.updatedBy,secondClerk.id);
@@ -1031,7 +1094,7 @@ test('authenticated food permissions reject manager recording, self approval, an
   const forged = await save(clerk,foodApprove(entry),db.revision(),crypto.randomUUID(),{actor:{...manager,roles:['manager']}});
   assert.notEqual(forged.status,200);
   const filtered = await read(supervisor);
-  assert.deepEqual(filtered.body.state.foodEntries,[]);
+  assert.equal(filtered.status,401);
   assert.equal(db.records<FoodEntry>('foodEntries')[0].status,'pending');
   const promoted = {email:clerk.email,name:clerk.name,roles:['manager'],active:true};
   db.sqlite.prepare('UPDATE estate_records SET data_json = ? WHERE collection = ? AND record_id = ?').run(JSON.stringify(promoted),'members',clerk.email);
@@ -1107,7 +1170,7 @@ test('attention endpoint is private, read-only and reflects food tasks for the c
   const clerkAlerts = await result<AttentionResponse>(await attentionGET(request(clerk)));
   assert.equal(clerkAlerts.body.items.some(item=>item.id==='food-approval'),false);
   const supervisorAlerts = await result<AttentionResponse>(await attentionGET(request(supervisor)));
-  assert.equal(supervisorAlerts.status,200); assert.deepEqual(supervisorAlerts.body.items,[]);
+  assert.equal(supervisorAlerts.status,401);
   const returned = await save(manager,{type:'food.return',payload:{id:entry.id,expectedVersion:entry.version,reason:'Check the source quantity'}},db.revision());
   assert.equal(returned.status,200);
   const afterReturn = await result<AttentionResponse>(await attentionGET(request(clerk)));
@@ -1161,8 +1224,7 @@ test('earlier unapproved work persists as original-week drafts without entering 
   const resolved=await result<Feed>(await attentionGET(request(manager)));
   assert.equal(resolved.body.drafts.some(draft=>draft.sourceId===oldFood.id),false);
   const supervisorFeed=await result<Feed>(await attentionGET(request(supervisor)));
-  assert.deepEqual(supervisorFeed.body.drafts,[]);
-  assert.deepEqual(supervisorFeed.body.approvedBalances,[]);
+  assert.equal(supervisorFeed.status,401);
   closeDatabase(db.directory);
   const reopened=await read(manager);
   assert.equal(reopened.body.state.expenses.find(entry=>entry.id===oldExpense.id)?.date,earlier);
@@ -1246,7 +1308,7 @@ test('only an independent manager can close an earlier requisition draft with a 
   const approved={...priorRequisition(source,approvedWeek,'approved-history'),approvedAt:`${addDays(approvedWeek,4)}T07:00:00Z`,approvedBy:manager.id,approvedByName:manager.name};
   for(const [week,request] of [[earlier,old],[current,active],[selfWeek,own],[approvedWeek,approved]] as const) db.seed('weeks',week,{...getWeek(source,week),requisition:request});
   const payload={weekStart:earlier,id:old.id,reason:'Funding will be completed from the current valid requisition.'};
-  for(const identity of [clerk,supervisor]) assert.equal((await save(identity,{type:'requisition.cancel',payload},db.revision())).status,400);
+  for(const identity of [clerk,supervisor]) assert.equal((await save(identity,{type:'requisition.cancel',payload},db.revision())).status,identity===supervisor?401:400);
   assert.equal((await save(manager,{type:'requisition.cancel',payload:{...payload,reason:'  '}},db.revision())).status,400);
   assert.equal((await save(manager,{type:'requisition.cancel',payload:{...payload,reason:'x'.repeat(1001)}},db.revision())).status,400);
   for(const [week,req] of [[current,active],[selfWeek,own],[approvedWeek,approved]] as const) assert.equal((await save(manager,{type:'requisition.cancel',payload:{...payload,weekStart:week,id:req.id}},db.revision())).status,400);
@@ -1278,7 +1340,7 @@ test('authenticated director can maintain staff but cannot mark attendance or ap
  const staff=created.body.state.people.find(p=>p.workerNo===person.workerNo)!;
  for(const actor of [clerk,manager,supervisor]){
    const denied=await save(actor,{type:'person.save',payload:{...person,id:staff.id,name:'Tampered'}},created.body.revision);
-   assert.equal(denied.status,400);
+   assert.equal(denied.status,actor===supervisor?401:400);
  }
  const ownAttendance=await save(owner,{type:'attendance.save',payload:{personId:staff.id,date:created.body.actor.today,team:'coffee',status:'present',source:'Book'}},created.body.revision);
  assert.equal(ownAttendance.status,400);
@@ -1380,7 +1442,7 @@ test('authenticated Hass operations persist to SQLite and preserve independent a
   const managerView = await read(manager);
   assert.equal(managerView.body.state.hassEntries![0].status, 'pending');
   const supervisorView = await read(supervisor);
-  assert.equal(supervisorView.body.state.hassEntries?.length, 0);
+  assert.equal(supervisorView.status,401);
   const approved = await save(manager, { type: 'hass.approve', payload: { id: entry.id, version: entry.version } }, saved.body.revision);
   assert.equal(approved.status, 200, approved.body.error);
   assert.equal(approved.body.state.hassEntries![0].status, 'approved');
@@ -1412,7 +1474,7 @@ test('authenticated tea chemical/fertilizer ledger persists to SQLite and enforc
   assert.equal(db.rowCount('estate_records','teaInputEntries'),1);
   assert.equal((await save(clerk,{type:'teaInput.approve',payload:{id:item.id,version:item.version}},added.body.revision)).status,400);
   assert.equal((await save(owner,{type:'teaInput.approve',payload:{id:item.id,version:item.version}},added.body.revision)).status,400);
-  assert.equal((await read(supervisor)).body.state.teaInputEntries?.length,0);
+  assert.equal((await read(supervisor)).status,401);
   const approved=await save(manager,{type:'teaInput.approve',payload:{id:item.id,version:item.version}}, added.body.revision);
   assert.equal(approved.status,200,approved.body.error);
   assert.equal(approved.body.state.teaInputEntries![0].status,'approved');
@@ -1486,17 +1548,13 @@ test('authenticated farm reports use session scope and never write records, appr
   assert.equal((await fetchReport(new Request(url))).status,401);
   for(const who of [owner,manager,clerk,supervisor]){
     const r=await fetchReport(new Request(url,{headers:request(who).headers}));
+    if (who === supervisor) { assert.equal(r.status,401); continue; }
     assert.equal(r.status,200);assert.match(r.headers.get('Cache-Control')||'',/no-store/);
     const {report,revision}=await r.json();
     assert.equal(revision,before[0]);
     assert.equal(report.from,today);
     assert.doesNotMatch(JSON.stringify(report),/Private voucher|Cash Custodian|horte\.test/);
-    if(who===supervisor){
-      assert.equal(report.scope,'team');assert.equal(report.team,'tea_pluckers');assert.ok(!('payroll' in report));
-      assert.doesNotMatch(JSON.stringify(report),/456123/);
-    }else{
       assert.equal(report.scope,'estate');assert.equal(report.expenses.approvedAmount,456123);
-    }
   }
   const invalid=new Request('https://horte.test/api/reports?period=custom&from=2026-02-30&to=2026-02-01',{headers:request(clerk).headers});
   assert.equal((await fetchReport(invalid)).status,400);

@@ -42,12 +42,12 @@ Installation needs internet access to download dependencies. After installation,
 
 On the first visit, create the owner with your name, email and a password of **10–256 characters**. There is no preset operational username or password. The email is your local sign-in identifier. Setup signs the owner in automatically.
 
-The initial owner has **director, manager and clerk** roles so setup can be completed from that account. The owner retains active director access. In **Estate settings**, create other users in two steps:
+The estate owner is the only director. HORTE allows one active manager and one active clerk. Supervisors continue to use their paper books. For the hosted project, see [Supabase account setup](SUPABASE_ACCOUNTS.md). For local installations, use **Estate settings**.
 
-1. In **Account access**, add the person’s name, sign-in email and roles. Assign a team to a supervisor-only account.
+1. Under **User accounts**, select **Assign account**. Enter the person’s name, email and one available role.
 2. In **Local credentials**, create or reset that active member’s password. Give the intended person their details through your normal private channel.
 
-Creating a worker record does not create a login. Adding an account does not email an invitation. Password resets end the target member’s existing sessions, including your current session if you reset your own password. Another active director can reset a member’s password through the credentials panel.
+Staff records are separate from sign-in accounts. Local installations do not send email. Local password resets end the target member’s existing sessions, including your current session if you reset your own password.
 
 HORTE signs users out after five minutes without input. A warning appears with 30 seconds left. Select **Stay signed in** to continue, and save unfinished entries before leaving the device. Activity in another tab using the same login counts. Background updates and opening the tab alone do not extend the session. The server checks the deadline for both local and hosted access. The existing maximum session lifetime still applies.
 
@@ -56,9 +56,8 @@ HORTE signs users out after five minutes without input. A warning appears with 3
 | Director | Estate-wide review, people records and account access; provides payroll cash outside the application |
 | Manager | Sets dated wage rates, reviews and sends funding requests and approves final payroll, confirms cash counts; physically receives and pays payroll cash |
 | Clerk | Records supervisors’ books, attendance, weighings, deliveries, receipts, expenses and sales; prepares estimates and records actual cash receipts and payouts |
-| Supervisor | Read-only access to the people and daily records available for the assigned team |
 
-An account can hold several roles. Director, manager or clerk access is estate-wide; adding a supervisor role does not restrict those permissions. Recording food, expenses and worker payouts requires a Clerk account without the Manager role. Use separate clerk and manager accounts for independent review. Roles and approval locks are enforced by the server.
+The server checks account assignments and approvals. To replace an employee, suspend the previous account first. If legacy accounts share a role, the director should suspend the duplicate assignments before using that role.
 
 ### Enter HORTE’s actual information
 
@@ -158,7 +157,7 @@ Attach evidence to real factory receipts and expenses: **JPG, PNG, WebP or PDF, 
 
 ## Read-only farm summary
 
-**Reports** fetches the latest recorded activity for the selected dates. The director, manager and clerk can print an estate summary or save a PDF. Supervisors can print their assigned team summary. See [REPORTS_UPDATE.md](REPORTS_UPDATE.md) for the figures, access rules and existing monthly downloads.
+**Reports** fetches the latest recorded activity for the selected dates. The director, manager and clerk can print an estate summary or save a PDF. See [REPORTS_UPDATE.md](REPORTS_UPDATE.md) for the figures and existing monthly downloads.
 
 ## Expenses, sales, reports and corrections
 
@@ -184,9 +183,41 @@ Foods and Expenses start with **Current week**, with separate **Earlier drafts**
 
 Unreleased payment requests expire at noon. They remain in history and no longer reserve invoices. The manager can return a request with an explanation. Older requests saved under the previous workflow retain their original review rules.
 
-## Shared inputs
+## Livestock selling prices
 
-Open **Inputs** to register products, assign fields, receive stock and review applications. Tea operations, Coffee and Hass operations all use the same stock balance. Manager approval deducts the amount once. See [INPUTS_UPDATE.md](INPUTS_UPDATE.md) for installation and existing records.
+The clerk selects **Record eggs** on Livestock Overview, Poultry or Production. Choose a date, an approved **Laying hens** batch and a collection interval (morning, afternoon or evening). Enter only the eggs picked up in that interval. The form converts the count into trays and loose eggs. Enter zero and a reason if a collection yields no eggs. Intervals with no collection can be left blank.
+
+The same batch can have up to three entries per day. Each goes to the manager separately. A pending or approved entry blocks a duplicate for that interval. A rejected entry can be corrected by recording the interval again. Older whole-day entries still cover all three intervals. The register and daily production chart sum approved collections. Choose **Analytics → Eggs → Compare collection intervals** to see each batch's morning, afternoon and evening counts.
+
+For opening stock, estate use and losses, enter **Full trays** and **Loose eggs**. Leave either field empty if unused.
+
+**Livestock → Production → Egg register** pools approved collections across batches. Every 30 eggs form a tray. Unsold trays and loose eggs carry forward automatically each Monday. If Sunday closes with 19 loose eggs and Monday adds 11, the register shows one full tray on hand and 11 eggs collected this week. Never re-enter the carryover as an opening count.
+
+For egg sales, the clerk enters full trays only. The sale total is the tray count multiplied by the manager's price. A previous per-egg price applies at 30 times its original amount per tray until the manager changes it. Earlier sales retain their original units and amounts.
+
+1. The manager opens **Livestock → Selling prices** and selects **Set price**. Enter the effective date and the selling price in whole UGX per litre of milk, tray of 30 eggs, bird or head of cattle. Prices can take effect on a past, current or future date.
+2. For cattle and chickens, select **Standard price** or choose an ear tag or poultry batch. A specific price takes priority over the standard price until the manager selects **Use standard price** for that animal or batch.
+3. The clerk opens **Livestock → Overview → Record sale**. The sale date, product and selected animal or batch determine the unit price. The system calculates the total and buyer balance. If no price applies, the manager must set one before the sale can be recorded.
+4. The director, manager and clerk can view the price history. Each change retains the manager, effective date, time recorded and optional note. The last change for the same effective date and product or animal takes precedence. Existing sales, including those awaiting review, keep their original amounts.
+
+## Store
+
+Open **Store → Crop inputs** to register products, assign fields, receive stock and review applications. Tea operations, Coffee and Hass operations all use the same stock balance. Manager approval deducts the amount once. See [INPUTS_UPDATE.md](INPUTS_UPDATE.md) for installation and existing records.
+
+### Animal feeds
+
+1. In **Store → Animal feeds**, the clerk uses **Opening stock** once per product for the initial physical count. This creates no expense. Keep worker meals in **Foods**.
+2. For a purchase, choose **Receive feed**. Enter the supplier and receipt or invoice reference. Use **Add item** for all the products on one invoice. Enter the price per bag with the weight per bag, or the price per kilogram for loose quantities. Choose **Other type** for a custom product.
+3. The manager checks the weights, prices and invoice total, then approves or returns the record with a reason. On approval, the purchase creates one approved, unpaid supplier expense eligible for the usual requisition process. Enter the supplier payment in **Expenses**. Do not enter the same invoice separately there.
+4. The director can review balances, stock records and supplier payment status. **Export CSV** downloads the selected records with a row per item. Returned records can be corrected by the clerk. Approved and cancelled records are locked.
+
+The Store tracks finished poultry and cattle feeds. Record ingredients, mixing and medication in the estate books. An optional reorder level applies to the product across lots. Leaving it blank retains the previous level. Lots with an expiry date are flagged within 30 days and excluded from available stock after that date.
+
+### Daily feeding
+
+In **Store → Animal feeds → Daily feeding**, select the date and choose **Record feeding**. The clerk selects morning, afternoon or evening and records the actual kilograms used. Use **Add item** for more products. Combine all quantities of the same feed type within its animal group into one total per session. A book reference is optional.
+
+The manager reviews each session record and chooses **Approve & deduct feed** or **Return for correction**. Only approval reduces stock. It creates no extra expense. The system uses the earliest-expiring eligible lots first and checks that a late entry leaves enough feed for later approved sessions. Pending entries do not reserve stock. The daily view shows approved totals by group and session, with open records listed separately. Filter **Stock records** by **Feeding** for details or a CSV export.
 
 ## Hass avocado operations
 
