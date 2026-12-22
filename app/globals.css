@@ -2632,3 +2632,43 @@ body { color:var(--ink); font-size:15px; line-height:1.5; background:var(--canva
   .farm-pending { font-size:8pt; margin:1mm 0; padding:1mm 0; break-inside:avoid; }
   .farm-paper footer { gap:2mm; padding-top:2mm; break-inside:avoid; }
 }
+.sales-paper {
+  padding: clamp(14px, 4vw, 28px);
+  border: 1px solid #ceded5;
+  border-radius: 12px;
+  background: white;
+  color: #203730;
+  font-size: 14px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.sales-paper header, .sales-line { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.sales-paper header div, .sales-line strong { text-align: right; }
+.sales-paper header img { width: 26%; height: auto; }
+.sales-paper h2 { font-size: clamp(18px, 4vw, 24px); font-weight: 680; letter-spacing: -.03em; }
+.sales-paper header strong, .sales-paper h3 { font-size: 14px; font-weight: 650; color: #125948; }
+.sales-paper .sales-estate { margin: 10px 0 14px; padding-bottom: 10px; border-bottom: 2px solid #155547; letter-spacing: .09em; text-transform: uppercase; font-size: 11px; }
+.sales-line { padding: 5px 0; align-items: start; break-inside: avoid; }
+.sales-line span { color: #465c55; }
+.sales-line strong { font-weight: 600; }
+.sales-line small { display: block; font-size: 12px; }
+.sales-paper .sales-item { margin: 15px 0; padding: 12px 14px; background: #f0f6f2; border-radius: 8px; break-inside: avoid; }
+.sales-paper .sales-item h3 { color: #163c32; font-size: 17px; }
+.sales-paper .sales-totals { border-top: 1px dashed #97b6a9; margin-top: 14px; padding: 12px 0; break-inside: avoid; }
+.sales-totals .sales-line:last-of-type { font-size: 18px; color: #125948; }
+.sales-totals p, .sales-paper footer { font-size: 13px; color: #465c55; }
+.sales-paper footer { padding-top: 12px; border-top: 1px solid #ceded5; text-align: center; break-inside: avoid; }
+.sales-print { display: none; }
+@page customerSale { size: portrait; margin: 14mm; }
+@media print {
+  html:has(.sales-print), body:has(> .sales-print) {
+    page: customerSale;
+    height: auto!important; overflow: visible!important; margin: 0!important; padding: 0!important;
+    background: white!important;
+  }
+  body:has(> .sales-print) > :not(.sales-print) { display: none!important; }
+  body > .sales-print { display: block; }
+  .sales-paper { margin: 0 auto; max-width: 160mm; font-size: 11pt; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .sales-paper h3 { break-after: avoid; }
+}

@@ -200,6 +200,14 @@ For egg sales, the clerk enters full trays only. The sale total is the tray coun
 3. The clerk opens **Livestock → Overview → Record sale**. The sale date, product and selected animal or batch determine the unit price. The system calculates the total and buyer balance. If no price applies, the manager must set one before the sale can be recorded.
 4. The director, manager and clerk can view the price history. Each change retains the manager, effective date, time recorded and optional note. The last change for the same effective date and product or animal takes precedence. Existing sales, including those awaiting review, keep their original amounts.
 
+## Sales receipts and available stock
+
+Open **Livestock → Sales** to find an approved sale by buyer, product, date or ear tag. For crops, open **Production & sales → Sales & collections**. Choose **Print receipt**, review the customer copy and select **Print / Save PDF**. Use **Print invoice** when no payment is confirmed. The same sale number appears on reprints. A receipt shows the cumulative amount received, with any remaining balance and payments awaiting confirmation. Printing does not change stock or create a payment.
+
+Submitting a livestock sale reserves the quantity immediately, including sales on credit. Approval deducts it from stock and clears the reservation. Rejection releases it. The available quantity also excludes pending estate use and losses. The sale form checks the sale date and any later commitments. Loose eggs remain in stock until a full tray is available. Later collections of money and transfers to the director do not deduct stock again.
+
+Crop harvests are production records. They are recorded separately from sale invoices and may use different units. The harvest register does not represent remaining stock for sale.
+
 ## Store
 
 Open **Store → Crop inputs** to register products, assign fields, receive stock and review applications. Tea operations, Coffee and Hass operations all use the same stock balance. Manager approval deducts the amount once. See [INPUTS_UPDATE.md](INPUTS_UPDATE.md) for installation and existing records.

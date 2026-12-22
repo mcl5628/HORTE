@@ -1699,7 +1699,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const qty = numeric(payload.quantity, 'Sale quantity', 3, true), price = numeric(payload.price, 'Unit price');
       const total = earning(qty, price), received = old?.received ?? 0;
       if (payload.received !== undefined && numeric(payload.received, 'Money received', 0) !== received) fail('Record customer collections separately; saving a sale cannot change money received.');
-      if (total < received) fail('The sale value cannot be reduced below collections already recorded.');
+      if (received > 0) fail('A sale with recorded collections cannot be edited. Record additional payments separately.');
       const receiptId = text(payload.receiptId, 'Factory receipt ID', false, 250) || undefined;
       const saleUnit = text(payload.unit, 'Quantity unit', true, 40);
       if (receiptId) {

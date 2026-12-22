@@ -6,6 +6,7 @@ import {
 } from '../lib/domain';
 import { addDays } from '../lib/format';
 import { buildAnalytics } from '../lib/analytics';
+import { salesDocument } from '../lib/sales-receipt';
 import { pluckerRecruitmentWeek, pluckerRecruitmentOpen, pluckerFirstWorkDate, misplacedPluckers } from '../lib/plucker-register';
 import type { Actor, EstateState, Person, Team } from '../lib/types';
 
@@ -378,11 +379,20 @@ test('sales use exact quantities and prices; collections do not create payroll f
   let state = act(base(), 'sale.save', { date: START, crop: 'coffee', buyer: 'Coffee Buyer', product: 'Cherry', quantity: 12.5, unit: 'kg', price: 1_000, reference: 'Sale C-1' });
   assert.equal(state.sales[0].total, 12_500); assert.equal(state.sales[0].received, 0);
   const saleId = state.sales[0].id;
+  const invoice = salesDocument(state, state.sales[0]);
+  assert.equal(invoice.documentType, 'Sales invoice');
   state = act(state, 'sale.collect', { id: saleId, amount: 5_000, reference: 'Collection C-2' });
+  const receipt = salesDocument(state, state.sales[0]);
+  assert.equal(receipt.reference, invoice.reference);
+  assert.equal(receipt.documentType, 'Sales receipt');
+  assert.equal(receipt.balance, 7500);
+  assert.equal(receipt.payments[0].reference, 'Collection C-2');
   assert.equal(state.sales[0].received, 5_000); assert.equal(state.sales[0].reference, 'Sale C-1');
   assert.equal(calculateCash(state, START).received, 0);
   assert.throws(() => act(state, 'sale.collect', { id: saleId, amount: 7_501, reference: 'Overpayment' }), /buyer’s remaining balance/);
   assert.throws(() => act(state, 'sale.save', { ...state.sales[0], received: 6_000 }), /collections separately/);
+  assert.throws(() => act(state, 'sale.save', { ...state.sales[0], buyer: 'Another buyer' }), /cannot be edited/);
+  assert.throws(() => act(state, 'sale.save', { ...state.sales[0], quantity: 25 }), /cannot be edited/);
 });
 
 test('shared amount previews round decimal boundaries exactly like saved amounts', () => {

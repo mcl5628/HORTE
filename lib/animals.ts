@@ -67,6 +67,22 @@ export function animalRegister(entries: LivestockEntry[], date = '9999-12-31') {
   return [...animals.values()].sort((a,b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
 }
 
+// Registered stock leaves a sale picker as soon as it is committed, even
+// while the manager is still reviewing the outgoing movement.
+export function saleAnimals(entries: LivestockEntry[], species: Species, date: string) {
+  const animals = animalRegister(entries, date).filter(a => a.species === species && a.count > 0);
+  const byId = new Map(animals.map(a => [a.id, a]));
+  for (const e of entries) {
+    if (!e.animalId || e.status === 'rejected' || (e.status === 'approved' && e.date <= date)) continue;
+    const animal = byId.get(e.animalId);
+    if (!animal) continue;
+    if (e.kind === 'change' && e.status === 'pending') animal.count = 0;
+    else if (exitStock(e)) animal.count -= e.quantity!;
+    else if (e.profile) animal.count -= e.profile.count;
+  }
+  return animals.filter(a => a.count > 0);
+}
+
 // Existing anonymous headcounts form a separate pool. Assigning a profile
 // consumes that pool without adding to physical stock a second time.
 export function unassigned(entries: LivestockEntry[], species: Species, date = '9999-12-31') {

@@ -3,18 +3,19 @@
 import { useState, type FormEvent } from 'react';
 import { Plus, ArrowUpRight } from 'lucide-react';
 import type { PageProps } from '@/lib/types';
-import { canReview, livestockSummary, livestockUnits as units, movements, products, sellingPrice, type LivestockEntry, type Movement, type Product } from '@/lib/livestock';
+import { availableForSale, canReview, livestockSummary, livestockUnits as units, movements, products, sellingPrice, type LivestockEntry, type Movement, type Product } from '@/lib/livestock';
 import { calculateAmount } from '@/lib/domain';
 import { LivestockPrices } from './livestock-prices';
-import { EGGS_PER_TRAY, eggLabel, eggStockThrough } from '@/lib/eggs';
+import { EGGS_PER_TRAY, eggLabel } from '@/lib/eggs';
+import { SalesReceipt } from './sales-receipt';
 import { EggCount } from './egg-count';
 import { EggCollection, type EggSelection } from './egg-collection';
 import { receivingManagers } from '@/lib/mobile-money';
-import { animalLabel, animalRegister, unassigned } from '@/lib/animals';
+import { animalLabel, saleAnimals, unassigned } from '@/lib/animals';
 import { AnimalRegister, AnimalDetails, ProductionBook } from './animal-register';
 import { AnimalAnalytics } from './animal-analytics';
 import { addDays, money, number, prettyDate, todayKampala } from '@/lib/format';
-import { Button, Badge, Empty, Field, Help, Input, Modal, PageHeading, Panel, Select, Stat, Submit } from './ui';
+import { Button, Badge, Empty, Field, Help, Input, Modal, PageHeading, Panel, SearchInput, Select, Stat, Submit } from './ui';
 
 type Form = { kind: Movement; sale?: LivestockEntry; balance?: number };
 function quantity(product: Product, value: number) {
@@ -50,8 +51,14 @@ function EntryForm({ form, close, props }: { form: Form; close: () => void; prop
   const [paid, setPaid] = useState(String(form.balance ?? ''));
   const sale = kind === 'sale', handover = kind === 'handover', payment = kind === 'payment';
   const traySale = sale && product === 'eggs';
-  const eggStock = traySale && date ? eggStockThrough(state.livestockEntries ?? [], date) : undefined;
   const animal = product === 'cattle' || product === 'birds';
+  const entries = state.livestockEntries ?? [];
+  const choices = animal && date ? saleAnimals(entries, product, date) : [];
+  const untagged = animal && date ? Math.min(unassigned(entries, product, date), unassigned(entries, product)) : 0;
+  const stock = sale && date ? availableForSale(entries, product, date) : 0;
+  const selectedCount = animalId === 'unassigned' ? untagged : choices.find(a => a.id === animalId)?.count ?? 0;
+  const maximum = traySale ? Math.floor(stock / EGGS_PER_TRAY) : animal ? Math.min(stock, selectedCount) : stock;
+  const canSubmitSale = Number(qty) > 0 && Number(qty) <= maximum;
   const price = sale && date && (!animal || animalId) ? sellingPrice(state.livestockPrices, product, date, animalId) : undefined;
   let total = 0;
   if (price?.unitPrice && qty) {
@@ -62,7 +69,7 @@ function EntryForm({ form, close, props }: { form: Form; close: () => void; prop
   const reason = ['use', 'loss', 'addition'].includes(kind);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (sale && (!price || !total)) return;
+    if (sale && (!price || !total || !canSubmitSale)) return;
     const fields = Object.fromEntries(new FormData(event.currentTarget));
     const payload = { ...fields, kind, saleId: form.sale?.id,
       ...(!handover && !payment && { product, quantity: Number(qty) * (traySale ? EGGS_PER_TRAY : 1) }),
@@ -71,7 +78,9 @@ function EntryForm({ form, close, props }: { form: Form; close: () => void; prop
     if (await dispatch(handover ? 'livestock.handover' : 'livestock.record', payload)) close();
   }
   return <Modal open onClose={close} title={handover ? 'Record handover to director' : payment ? 'Record buyer payment' : sale ? 'Record sale' : 'Record stock movement'}
-    description={handover ? 'Record money already sent. It stays in your balance until the director confirms receipt.' : 'The manager reviews the entry before balances change.'}>
+    description={handover ? 'Record money already sent. It stays in your balance until the director confirms receipt.' :
+      sale ? 'Sending the sale reserves this stock immediately. The manager confirms the sale and any payment.' :
+      'The manager reviews the entry before balances change.'}>
     <form className="stack" onSubmit={submit}>
       {form.sale && <Help>{description(form.sale)} · {prettyDate(form.sale.date)} · {money(form.balance!)} still due</Help>}
       <div className="form-grid">
@@ -96,18 +105,21 @@ function EntryForm({ form, close, props }: { form: Form; close: () => void; prop
               .map(p => <option key={p} value={p}>{products[p]}</option>)}
           </Select></Field>
           {(product === 'cattle' || product === 'birds') && <Field label={product === 'cattle' ? 'Ear tag' : 'Poultry batch'}>
-            <Select key={product} name="animalId" required value={animalId} onChange={e => { setAnimalId(e.target.value); if (sale) setPaid(''); }}>
+            <Select key={product} name="animalId" required value={animalId} onChange={e => { setAnimalId(e.target.value); setQty(''); if (sale) setPaid(''); }}>
               <option value="">Choose stock</option>
-              {animalRegister(state.livestockEntries || [], date).filter(a => a.species === product && a.count > 0)
+              {choices
                 .map(a => <option key={a.id} value={a.id}>{animalLabel(a)} · {a.count}</option>)}
-              {unassigned(state.livestockEntries || [], product, date) > 0 && <option value="unassigned">Unassigned stock</option>}
+              {untagged > 0 && <option value="unassigned">Unassigned stock · {untagged}</option>}
             </Select></Field>}
           {product === 'eggs' && !sale ? <EggCount onChange={setQty}/> :
             <Field label={traySale ? 'Full trays' : product === 'cattle' ? 'Number of cattle' : 'Quantity (' + units[product] + 's)'}
-              hint={eggStock ? 'Approved stock · ' + eggLabel(eggStock.stock) + '. Each tray holds ' + EGGS_PER_TRAY + ' eggs.' : undefined}>
-            <Input name="quantity" type="number" required min={product === 'milk' ? 0.001 : 1} max={eggStock?.trays} step={product === 'milk' ? 0.001 : 1}
+              hint={sale && date && (!animal || animalId) ? 'Available to sell · ' +
+                (traySale ? maximum + ' full trays (' + stock % EGGS_PER_TRAY + ' loose eggs held)' : quantity(product, maximum)) : undefined}>
+            <Input name="quantity" type="number" required min={product === 'milk' ? 0.001 : 1} max={sale ? maximum : undefined} step={product === 'milk' ? 0.001 : 1}
               value={qty} onChange={e => setQty(e.target.value)}/>
           </Field>}
+          {sale && date && (!animal || animalId) && (!maximum || Number(qty) > maximum) &&
+            <div className="full"><Help>{!maximum ? 'No stock available for this sale.' : 'Quantity exceeds available stock.'} Check approved stock and pending sales, use or losses.</Help></div>}
           {sale && <>
             <Field label="Buyer"><Input name="buyer" required maxLength={100}/></Field>
             <div className="full"><Help>{price?.unitPrice
@@ -132,7 +144,7 @@ function EntryForm({ form, close, props }: { form: Form; close: () => void; prop
         <Field className="full" label={reason ? 'Explanation' : 'Notes (optional)'}><Input name="note" required={reason} maxLength={250}/></Field>
       </div>
       <div className="form-actions"><Button type="button" variant="secondary" onClick={close}>Cancel</Button>
-        {sale && !total ? <Button type="submit" disabled>Send to manager</Button> :
+        {sale && (!total || !canSubmitSale) ? <Button type="submit" disabled>Send to manager</Button> :
           <Submit busy={busy}>{handover ? 'Request acknowledgement' : 'Send to manager'}</Submit>}
       </div>
     </form>
@@ -147,8 +159,11 @@ export function LivestockPage(props: PageProps) {
   const [eggSelection, setEggSelection] = useState<EggSelection>();
   const [review, setReview] = useState<{ id: string; reject: boolean } | null>(null);
   const [filter, setFilter] = useState('all');
+  const [buyerSearch, setBuyerSearch] = useState('');
   const entries = [...(state.livestockEntries || [])].sort((a,b) => b.date.localeCompare(a.date) || b.recordedAt.localeCompare(a.recordedAt));
   const summary = livestockSummary(entries);
+  const sales = summary.sales.filter(({ sale }) => [sale.buyer, products[sale.product!], sale.animalLabel, sale.date, sale.reference]
+    .join(' ').toLowerCase().includes(buyerSearch.trim().toLowerCase()));
   const clerk = actor.roles.includes('clerk'), manager = actor.roles.includes('manager');
   const holder = summary.holders.get(actor.id);
   const available = holder ? holder.held - holder.pending : 0;
@@ -169,12 +184,12 @@ export function LivestockPage(props: PageProps) {
     <PageHeading eyebrow="ESTATE OPERATIONS" title="Livestock" description="Cattle and poultry · Stock and proceeds across all dates">
       {clerk && (tab === 'Overview' || tab === 'Poultry') &&
         <Button variant="secondary" onClick={() => setEggSelection({ date: actor.today || todayKampala() })}><Plus size={16}/>Record eggs</Button>}
-      {clerk && tab === 'Overview' && <><Button variant="secondary" onClick={() => setForm({ kind: 'opening' })}><Plus size={16}/>Stock movement</Button>
+      {clerk && (tab === 'Overview' || tab === 'Sales') && <><Button variant="secondary" onClick={() => setForm({ kind: 'opening' })}><Plus size={16}/>Stock movement</Button>
         <Button onClick={() => setForm({ kind: 'sale' })}><Plus size={16}/>Record sale</Button></>}
       {manager && available > 0 && <Button onClick={() => setForm({ kind: 'handover', balance: available })}>Record handover <ArrowUpRight size={16}/></Button>}
     </PageHeading>
     <div className="tabs" aria-label="Livestock sections">
-      {['Overview','Cattle','Poultry','Production','Selling prices','Analytics'].map(t => <button key={t}
+      {['Overview','Sales','Cattle','Poultry','Production','Selling prices','Analytics'].map(t => <button key={t}
         className={'tab' + (t === tab ? ' active' : '')} aria-pressed={tab === t}
         onClick={() => { setTab(t); setFocus(''); }}>{t}</button>)}
     </div>
@@ -183,20 +198,20 @@ export function LivestockPage(props: PageProps) {
     {tab === 'Production' && <ProductionBook props={props} recordEggs={setEggSelection}/>}
     {tab === 'Selling prices' && <LivestockPrices props={props}/>}
     {tab === 'Analytics' && <AnimalAnalytics entries={state.livestockEntries || []} today={actor.today || todayKampala()} initial={focus}/>}
-    {tab === 'Overview' && <>
+    {(tab === 'Overview' || tab === 'Sales') && <>
     <div className="stat-grid">
       <Stat label="Approved sales" value={money(summary.sold)} note={money(summary.collected) + ' collected'}/>
-      <Stat label="Buyers owe" value={money(summary.due)} note="Excludes pending payments"/>
+      <Stat label="Still to collect" value={money(summary.due)} note="Excludes pending payments"/>
       <Stat label="Awaiting manager receipt" value={money(summary.awaiting)} note="Reported payments"/>
       <Stat label="Held by managers" value={money(summary.held)} note={money(summary.handedOver) + ' received by director'}/>
     </div>
     <div className="stack">
-      {summary.holders.size > 0 && <Panel className="panel-pad stack">
+      {tab === 'Overview' && summary.holders.size > 0 && <Panel className="panel-pad stack">
         <h2>Manager balances</h2>
         {[...summary.holders].map(([id,h]) => <div key={id}><strong>{h.name} · {money(h.held)}</strong>
           <p>{money(h.pending)} awaiting director acknowledgement · {money(h.held - h.pending)} available for handover</p></div>)}
       </Panel>}
-      <Panel>
+      {tab === 'Overview' && <Panel>
         <div className="toolbar"><h2>Activity & approvals</h2>
           <Select aria-label="Activity status" value={filter} onChange={e => setFilter(e.target.value)}>
             <option value="pending">Pending review</option><option value="approved">Approved</option>
@@ -213,24 +228,33 @@ export function LivestockPage(props: PageProps) {
                 <Button variant="secondary" onClick={() => setReview({ id: e.id, reject: true })}>Reject</Button>
               </div> : e.reviewedName || (e.kind === 'handover' ? 'Director' : e.managerName || 'Manager')}</td>
             </tr>)}</tbody></table></div>}
-      </Panel>
+      </Panel>}
       <Panel>
-        <div className="panel-header"><div><h2>Approved stock</h2><p>Production from {prettyDate(weekStart)} to {prettyDate(end)} · Includes Sunday</p></div></div>
-        <div className="table-wrap"><table className="data-table"><thead><tr><th>Product</th><th>Produced this week</th><th>On hand now</th></tr></thead>
+        <div className="panel-header"><div><h2>Stock available for sale</h2>
+          <p>Production from {prettyDate(weekStart)} to {prettyDate(end)}. Approved stock already excludes sales, estate use and losses. Pending outgoings reserve stock until review.</p></div></div>
+        <div className="table-wrap"><table className="data-table"><thead><tr><th>Product</th><th>Available to sell</th><th>Reserved</th><th>Approved stock</th><th>Sold to date</th><th>Produced this week</th></tr></thead>
           <tbody>{(Object.keys(products) as Product[]).map(p => <tr key={p}><td>{products[p]}</td>
-            <td>{p === 'milk' || p === 'eggs' ? quantity(p, production(p)) : '—'}</td>
-            <td><strong>{quantity(p, summary.stock[p])}</strong></td></tr>)}</tbody></table></div>
+            <td><strong>{p === 'eggs' ? Math.floor(summary.available.eggs / EGGS_PER_TRAY) + ' full trays' : quantity(p, summary.available[p])}</strong>
+              {p === 'eggs' && <small>{summary.available.eggs % EGGS_PER_TRAY} loose eggs held</small>}</td>
+            <td>{quantity(p, summary.reserved[p])}</td>
+            <td>{quantity(p, summary.stock[p])}</td>
+            <td>{quantity(p, summary.soldQuantity[p])}</td>
+            <td>{p === 'milk' || p === 'eggs' ? quantity(p, production(p)) : '—'}</td></tr>)}</tbody></table></div>
       </Panel>
       <Panel>
-        <div className="panel-header"><div><h2>Sales & buyer payments</h2><p>Record later payments against the original approved sale.</p></div></div>
-        {!summary.sales.length ? <Empty title="No approved sales yet" description="Enter opening stock or production before the first sale."/> :
+        <div className="toolbar"><h2>Sales & buyer payments</h2>
+          <SearchInput value={buyerSearch} onChange={setBuyerSearch} placeholder="Find buyer, product or tag"/>
+        </div>
+        {!sales.length ? <Empty title={buyerSearch ? 'No matching sales' : 'No approved sales yet'} description={buyerSearch ? 'Try a different buyer or product.' : 'Approved sales appear here for printing and later payments.'}/> :
           <div className="table-wrap"><table className="data-table"><thead><tr><th>Buyer & date</th><th>Product</th><th>Sale total</th>
-            <th>Confirmed</th><th>Pending</th><th>Still due</th>{clerk && <th>Payment</th>}</tr></thead>
-            <tbody>{summary.sales.map(({ sale, confirmed, pending, balance }) => <tr key={sale.id}>
+            <th>Customer copy</th><th>Confirmed</th><th>Pending</th><th>Balance due</th>{clerk && <th>Payment</th>}</tr></thead>
+            <tbody>{sales.map(({ sale, confirmed, pending, balance }) => <tr key={sale.id}>
               <td>{sale.buyer}<small>{prettyDate(sale.date)}</small></td>
               <td>{products[sale.product!]} · {quantity(sale.product!, sale.quantity!)}
                 {sale.unitPrice && <small>{money(sale.unitPrice)} per {saleUnit(sale)}</small>}</td>
-              <td>{money(sale.total!)}</td><td>{money(confirmed)}</td><td>{money(pending)}</td><td><strong>{money(balance)}</strong></td>
+              <td>{money(sale.total!)}</td><td><SalesReceipt state={state} sale={sale} paid={confirmed}/></td>
+              <td>{money(confirmed)}</td><td>{money(pending)}</td><td><strong>{money(sale.total! - confirmed)}</strong>
+                {pending > 0 && <small>{money(balance)} still to collect</small>}</td>
               {clerk && <td>{balance > 0 ? <Button variant="secondary" onClick={() => setForm({ kind: 'payment', sale, balance })}>Record payment</Button>
                 : pending ? 'Awaiting receipt' : <Badge tone="green">Paid</Badge>}</td>}
             </tr>)}</tbody></table></div>}

@@ -99,6 +99,24 @@ function movement(entry: LivestockEntry) {
   return ['sale', 'use', 'loss'].includes(entry.kind) ? -units : units;
 }
 
+// A backdated sale must fit on its own date and every later date. Work in
+// millilitres for milk, and individual eggs or animals for everything else.
+export function availableForSale(entries: LivestockEntry[], product: Product, date: string) {
+  const days = new Map<string, number>([[date, 0]]);
+  for (const e of entries) {
+    if (e.product !== product || e.status === 'rejected' || !e.quantity) continue;
+    const delta = movement(e);
+    if (delta > 0 && e.status !== 'approved') continue;
+    days.set(e.date, add(days.get(e.date) ?? 0, delta));
+  }
+  let running = 0, limit = Number.MAX_SAFE_INTEGER;
+  for (const day of [...days.keys()].sort()) {
+    running = add(running, days.get(day)!);
+    if (day >= date) limit = Math.min(limit, running);
+  }
+  return Math.max(0, limit) / (product === 'milk' ? 1000 : 1);
+}
+
 // Reserve outgoing stock and handovers even while pending. Unconfirmed receipts
 // cannot finance handovers. A backdated entry must leave every day in balance.
 export function checkAvailability(entries: LivestockEntry[], item: LivestockEntry) {
@@ -130,13 +148,20 @@ export function checkAvailability(entries: LivestockEntry[], item: LivestockEntr
 
 export function livestockSummary(entries: LivestockEntry[] = []) {
   const stock = { milk: 0, eggs: 0, birds: 0, cattle: 0 };
+  const reserved = { ...stock }, available = { ...stock }, soldQuantity = { ...stock };
   const payments = new Map<string, { confirmed: number; pending: number }>();
   const holders = new Map<string, { name: string; held: number; pending: number }>();
   let sold = 0, collected = 0, awaiting = 0, handedOver = 0, pendingHandover = 0;
   for (const e of entries) {
     if (e.status === 'rejected') continue;
     const approved = e.status === 'approved';
-    if (approved && e.product) stock[e.product] = add(stock[e.product], movement(e));
+    if (e.product) {
+      const change = movement(e);
+      if (approved) {
+        stock[e.product] = add(stock[e.product], change);
+        if (e.kind === 'sale') soldQuantity[e.product] = add(soldQuantity[e.product], -change);
+      } else if (change < 0) reserved[e.product] = add(reserved[e.product], -change);
+    }
     if (approved && e.kind === 'sale') sold = add(sold, e.total!);
     if (!e.amount) continue;
     const outgoing = e.kind === 'handover';
@@ -160,7 +185,8 @@ export function livestockSummary(entries: LivestockEntry[] = []) {
     else holder.held = add(holder.held, outgoing ? -e.amount : e.amount);
     holders.set(id, holder);
   }
-  stock.milk /= 1000;
+  for (const key of Object.keys(stock) as Product[]) available[key] = stock[key] - reserved[key];
+  for (const counts of [stock, reserved, soldQuantity, available]) counts.milk /= 1000;
   let due = 0;
   const sales = entries.filter(e => e.kind === 'sale' && e.status === 'approved').map(sale => {
     const { confirmed = 0, pending = 0 } = payments.get(sale.id) || {};
@@ -169,5 +195,5 @@ export function livestockSummary(entries: LivestockEntry[] = []) {
     due = add(due, balance);
     return { sale, confirmed, pending, balance };
   });
-  return { stock, sales, holders, sold, collected, awaiting, due, handedOver, pendingHandover, held: collected - handedOver };
+  return { stock, reserved, available, soldQuantity, sales, holders, sold, collected, awaiting, due, handedOver, pendingHandover, held: collected - handedOver };
 }
