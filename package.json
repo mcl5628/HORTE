@@ -18,6 +18,8 @@
     "test:domain": "node scripts/test-domain.mjs",
     "test:server": "node scripts/test-server.mjs",
     "backup": "node scripts/backup.mjs",
+    "backup:online": "node --experimental-strip-types scripts/backup-online.mjs",
+    "verify:online-backup": "node scripts/verify-online-backup.mjs",
     "test:http": "node scripts/test-http.mjs"
   },
   "dependencies": {

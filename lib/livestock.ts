@@ -1,4 +1,6 @@
-import type { Actor } from './types';
+import { checkIssue, stockEntries } from './livestock-ledger';
+import { receivingManagers } from './mobile-money';
+import type { Actor, EstateState } from './types';
 import type { AnimalProfile, Stage, Session } from './animals';
 import { EGGS_PER_TRAY } from './eggs';
 
@@ -44,7 +46,7 @@ export function sellingPrice(prices: LivestockPrice[] = [], product: Product, da
 export const movements = {
   register: 'Registration', change: 'Classification change', health: 'Health event',
   opening: 'Opening stock', addition: 'Animal intake', production: 'Production',
-  use: 'Estate use', loss: 'Loss', sale: 'Sale', payment: 'Buyer payment', handover: 'Director handover',
+  use: 'Estate use', loss: 'Loss', sale: 'Sale', payment: 'Buyer payment', handover: 'Director handover', reversal: 'Sale reversal',
 };
 export type Movement = keyof typeof movements;
 
@@ -77,13 +79,41 @@ export interface LivestockEntry {
   amount?: number;
   method?: 'cash' | 'mobile';
   reference?: string;
+  warning?: string;
+  bookLine?: string;
+  departureId?: string;
+  refundTotal?: number;
+  directorRefund?: number;
+  holderId?: string;
+  holderName?: string;
+  resolution?: string;
   managerId?: string;
   managerName?: string;
 }
 
+// Assignments may use an email until the member has a linked login ID.
+// Confirmed receipts always carry the actual account ID of the reviewer.
+export function activeHolderIds(state: EstateState) {
+  const managers = receivingManagers(state);
+  const ids = new Set(managers.flatMap(m => m.authUserId ? [m.authUserId] : []));
+  const emails = new Set(managers.filter(m => !m.authUserId).map(m => m.email.toLowerCase()));
+  for (const e of state.livestockEntries || []) {
+    if (e.status === 'approved' && e.managerId && emails.has(e.managerId) && e.reviewedBy) ids.add(e.reviewedBy);
+  }
+  return ids;
+}
+
+export function custodyIssues(state: EstateState, summary = livestockSummary(state.livestockEntries)) {
+  const active = new Set(receivingManagers(state).flatMap(m => [m.authUserId, m.email.toLowerCase()]));
+  const holders = activeHolderIds(state);
+  const funds = [...summary.holders].filter(([id,h]) => !holders.has(id) && h.held > h.pending);
+  const pending = (state.livestockEntries || []).filter(e => e.status === 'pending' && e.managerId && !active.has(e.managerId));
+  return { funds, pending };
+}
+
 export function canReview(entry: LivestockEntry, actor: Actor) {
   if (entry.status !== 'pending' || entry.recordedBy === actor.id) return false;
-  if (entry.kind === 'handover') return actor.roles.includes('director');
+  if (entry.kind === 'handover' || entry.kind === 'reversal') return actor.roles.includes('director');
   return actor.roles.includes('manager') && !actor.roles.includes('director') &&
     (!entry.managerId || entry.managerId === actor.id || entry.managerId === actor.email.toLowerCase());
 }
@@ -103,7 +133,7 @@ function movement(entry: LivestockEntry) {
 // millilitres for milk, and individual eggs or animals for everything else.
 export function availableForSale(entries: LivestockEntry[], product: Product, date: string) {
   const days = new Map<string, number>([[date, 0]]);
-  for (const e of entries) {
+  for (const e of stockEntries(entries)) {
     if (e.product !== product || e.status === 'rejected' || !e.quantity) continue;
     const delta = movement(e);
     if (delta > 0 && e.status !== 'approved') continue;
@@ -120,14 +150,17 @@ export function availableForSale(entries: LivestockEntry[], product: Product, da
 // Reserve outgoing stock and handovers even while pending. Unconfirmed receipts
 // cannot finance handovers. A backdated entry must leave every day in balance.
 export function checkAvailability(entries: LivestockEntry[], item: LivestockEntry) {
-  if (item.kind === 'payment') return;
+  if (item.kind === 'payment' || item.kind === 'reversal') return;
+  checkIssue(entries, item);
+  const holder = item.holderId || item.recordedBy;
   const daily = new Map<string, number>();
-  for (const e of entries) {
+  for (const e of item.kind === 'handover' ? entries : stockEntries(entries)) {
     if (e.status === 'rejected') continue;
     let delta = 0;
     if (item.kind === 'handover') {
-      if (e.kind === 'handover' && e.recordedBy === item.recordedBy) delta = -e.amount!;
-      else if (e.status === 'approved' && e.reviewedBy === item.recordedBy) delta = e.amount || 0;
+      if (e.kind === 'handover' && (e.holderId || e.recordedBy) === holder) delta = -e.amount!;
+      else if (e.kind === 'reversal' && e.holderId === holder) delta = (e.directorRefund || 0) - e.refundTotal!;
+      else if (e.status === 'approved' && e.reviewedBy === holder) delta = e.amount || 0;
     } else if (item.product && e.product === item.product && e.quantity) {
       if (e.kind === 'opening' && e.id !== item.id && (item.kind === 'opening' || item.date < e.date))
         throw new Error('Opening stock must come first and can only be entered once per product.');
@@ -151,18 +184,20 @@ export function livestockSummary(entries: LivestockEntry[] = []) {
   const reserved = { ...stock }, available = { ...stock }, soldQuantity = { ...stock };
   const payments = new Map<string, { confirmed: number; pending: number }>();
   const holders = new Map<string, { name: string; held: number; pending: number }>();
+  const active = stockEntries(entries);
+  const current = new Set(active.map(e => e.id));
   let sold = 0, collected = 0, awaiting = 0, handedOver = 0, pendingHandover = 0;
   for (const e of entries) {
     if (e.status === 'rejected') continue;
     const approved = e.status === 'approved';
-    if (e.product) {
+    if (e.product && current.has(e.id)) {
       const change = movement(e);
       if (approved) {
         stock[e.product] = add(stock[e.product], change);
         if (e.kind === 'sale') soldQuantity[e.product] = add(soldQuantity[e.product], -change);
       } else if (change < 0) reserved[e.product] = add(reserved[e.product], -change);
     }
-    if (approved && e.kind === 'sale') sold = add(sold, e.total!);
+    if (approved && e.kind === 'sale' && current.has(e.id)) sold = add(sold, e.total!);
     if (!e.amount) continue;
     const outgoing = e.kind === 'handover';
     if (!outgoing) {
@@ -179,21 +214,39 @@ export function livestockSummary(entries: LivestockEntry[] = []) {
       if (!approved) continue;
     } else if (approved) handedOver = add(handedOver, e.amount);
     else pendingHandover = add(pendingHandover, e.amount);
-    const id = outgoing ? e.recordedBy : e.reviewedBy!;
-    const holder = holders.get(id) || { name: outgoing ? e.recordedName : e.reviewedName!, held: 0, pending: 0 };
+    const id = outgoing ? e.holderId || e.recordedBy : e.reviewedBy!;
+    const holder = holders.get(id) || { name: outgoing ? e.holderName || e.recordedName : e.reviewedName!, held: 0, pending: 0 };
     if (!approved) holder.pending = add(holder.pending, e.amount);
     else holder.held = add(holder.held, outgoing ? -e.amount : e.amount);
     holders.set(id, holder);
   }
+  let pendingRefund = 0;
+  for (const e of entries) {
+    if (e.kind !== 'reversal' || e.status === 'rejected' || !e.refundTotal) continue;
+    const director = e.directorRefund || 0;
+    const remainder = e.refundTotal - director;
+    if (e.status === 'approved') {
+      collected -= e.refundTotal;
+      handedOver -= director;
+    } else pendingRefund = add(pendingRefund, director);
+    if (remainder) {
+      const holder = holders.get(e.holderId!);
+      if (!holder || holder.held - holder.pending < remainder)
+        throw Error('Manager has insufficient free proceeds for this refund. Check pending handovers.');
+      if (e.status === 'approved') holder.held -= remainder;
+      else holder.pending = add(holder.pending, remainder);
+    }
+  }
+  if (handedOver < pendingRefund) throw Error('Refund exceeds confirmed proceeds received by the director.');
   for (const key of Object.keys(stock) as Product[]) available[key] = stock[key] - reserved[key];
   for (const counts of [stock, reserved, soldQuantity, available]) counts.milk /= 1000;
   let due = 0;
-  const sales = entries.filter(e => e.kind === 'sale' && e.status === 'approved').map(sale => {
+  const sales = active.filter(e => e.kind === 'sale' && e.status === 'approved').map(sale => {
     const { confirmed = 0, pending = 0 } = payments.get(sale.id) || {};
     const balance = sale.total! - confirmed - pending;
     if (balance < 0) throw new Error('Payment exceeds the sale balance. Check pending payments.');
     due = add(due, balance);
     return { sale, confirmed, pending, balance };
   });
-  return { stock, reserved, available, soldQuantity, sales, holders, sold, collected, awaiting, due, handedOver, pendingHandover, held: collected - handedOver };
+  return { stock, reserved, available, soldQuantity, sales, holders, sold, collected, awaiting, due, handedOver, pendingHandover, pendingRefund, held: collected - handedOver };
 }

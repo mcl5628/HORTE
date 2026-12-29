@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyAction, emptyState } from '../lib/domain';
 import { hassCanApprove, hassCanRecord, hassSummary } from '../lib/hass';
+import { cropStock } from '../lib/crop-stock';
+import { estateStock, teaInputSummary } from '../lib/tea-inputs';
 import { previousWeekDrafts } from '../lib/drafts';
 import { buildAttention } from '../lib/attention';
 import type { Action, Actor, EstateState, HassEntry } from '../lib/types';
@@ -26,6 +28,17 @@ function approve(state: EstateState, index = 0) {
   const entry = state.hassEntries![index];
   return act(state, 'hass.approve', { id: entry.id, version: entry.version }, manager);
 }
+
+test('Hass sales use approved grade kilograms once, without adding crates or fruit twice',()=>{
+  const draft=save(emptyState(),'harvest');
+  assert.equal(cropStock(draft,clerk.today!).length,0);
+  const s=approve(draft);
+  assert.deepEqual(cropStock(s,clerk.today!).map(r=>[r.product,r.available,r.unit]),[['Grade A',140.5,'kg']]);
+  assert.throws(()=>act(s,'production.save',{...harvestPayload,crop:'hass'}),/already has a harvest/);
+  const sale={date:harvestPayload.date,crop:'hass',product:'Grade A',quantity:10,unit:'kg',price:2000,buyer:'Buyer',reference:'H1'};
+  assert.throws(()=>act(s,'sale.save',{...sale,unit:'crates'}),/Insufficient stock/);
+  assert.equal(cropStock(act(s,'sale.save',sale),clerk.today!)[0].available,130.5);
+});
 
 test('Hass input and harvest are separate saved records; only approved entries reach reports', () => {
   let state = save(stock(), 'input', { quantity: 22.5 });
@@ -148,6 +161,64 @@ test('Hass drafts preserve old dates and attention alerts use the assigned role 
   state = act(state, 'hass.return', { id: current.id, version: current.version, reason: 'Please confirm batch weight' }, manager);
   assert.equal(buildAttention(state, clerk, futureWeek).find(x => x.id === 'hass-returned')?.count, 1);
   assert.equal(buildAttention(state, manager, futureWeek).some(x => x.id === 'hass-returned'), false);
+});
+
+test('Hass duplicate applications cannot deduct stock twice, including legacy copies at approval', () => {
+  const line = { productBatch: 'Lot 91', applicationMethod: 'Spot placement' };
+  const pending = save(stock(), 'input', line);
+  const original = pending.hassEntries![0];
+  const balance = (s: EstateState) => estateStock(s, clerk.today!)[0].balance;
+  assert.equal(balance(pending), 150);
+  assert.throws(() => save(pending, 'input', { ...line, block: 'HASS  Block a', item: 'FERTILIZER', productBatch: 'lot   91' }), /Duplicate/);
+  const corrected = save(pending, 'input', { ...line, id: original.id, version: original.version, areaAcres: 2.5 });
+  const done = approve(corrected);
+  assert.equal(balance(done), 130);
+  assert.throws(() => save(done, 'input', line), /Duplicate/);
+  assert.doesNotThrow(() => save(done, 'input', { productBatch: 'Lot 92' }));
+  assert.doesNotThrow(() => save(done, 'input', { ...line, reference: 'NEXT-LINE' }));
+  done.hassEntries!.push({ ...original, id: 'imported-copy' });
+  assert.throws(() => approve(done, 1), /Duplicate/);
+  assert.equal(balance(done), 130);
+});
+
+test('Hass harvests reject repeated loads while allowing distinct grades, blocks and references', () => {
+  const pending = save(emptyState(), 'harvest');
+  const first = pending.hassEntries![0];
+  const done = approve(pending);
+  assert.throws(() => save(done, 'harvest', { reference: 'hass-book-2', block: 'HASS   block a' }), /Duplicate/);
+  assert.doesNotThrow(() => save(done, 'harvest', { grade: 'Grade B' }));
+  assert.doesNotThrow(() => save(done, 'harvest', { block: 'Block B' }));
+  const separate = save(done, 'harvest', { reference: 'BOOK-3' });
+  assert.notEqual(separate.hassEntries![1].id, first.id);
+  done.hassEntries!.push({ ...first, id: 'old-copy' });
+  assert.throws(() => approve(done, 1), /Duplicate/);
+  const report = hassSummary(done, '2026-12-15', '2026-12-16');
+  assert.deepEqual([report.harvestBatches, report.harvestedKg, report.fruits, report.crates], [1, 140.5, 420, 16]);
+});
+
+test('Hass harvest and store reports group historical blocks across spacing and case', () => {
+  let state = approve(save(stock(), 'harvest'));
+  state = approve(save(state, 'harvest', { reference:'NEXT', quantity:59.5, fruitCount:180, crates:4 }), 1);
+  state = approve(save(state, 'input'), 2);
+  state = approve(save(state, 'input', { reference:'NEXT-INPUT' }), 3);
+  for (const index of [1, 3]) state.hassEntries![index].block = ' hass  BLOCK a ';
+  const report = hassSummary(state, '2026-12-15', '2026-12-16');
+  assert.deepEqual(report.blocks, [{block:'Hass Block A', kg:200, batches:2, fruits:600, crates:20}]);
+  assert.equal(teaInputSummary(state, '2026-12-15', '2026-12-16', 'hass').blocks.length, 1);
+});
+
+test('Hass earlier drafts stay in their week and cancelled entries release their reference', () => {
+  const pending = save(emptyState(), 'harvest', { date:'2026-12-08' });
+  const {id,version} = pending.hassEntries![0];
+  const returned = act(pending, 'hass.return', {id, version, reason:'Confirm fruit count'}, manager);
+  const edit = {id, version:returned.hassEntries![0].version};
+  assert.throws(() => save(returned,'harvest',{...edit,date:'2026-12-15'}), /original week/);
+  assert.throws(() => save(returned,'harvest',{date:'2026-12-08'}), /Duplicate/);
+  const fixed = save(returned,'harvest',{...edit,date:'2026-12-09',fruitCount:410});
+  assert.equal(fixed.hassEntries![0].id, id);
+  assert.ok(previousWeekDrafts(fixed, clerk, NOW).some(row => row.sourceId === id));
+  const cancelled = act(returned, 'hass.cancel', {...edit, reason:'Wrong book line'});
+  assert.doesNotThrow(() => save(cancelled,'harvest',{date:'2026-12-08'}));
 });
 
 test('Hass actions emit auditable before/after changes without touching generic production or payroll', () => {

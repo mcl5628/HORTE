@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyAction, emptyState, availableRequisitionExpenses } from '../lib/domain';
-import { feedBalances } from '../lib/feed';
+import { feedBalances, feedRegisterCsv } from '../lib/feed';
 import { previousWeekDrafts } from '../lib/drafts';
-import { buildAttention } from '../lib/attention';
+import { attentionVisible, buildAttention } from '../lib/attention';
 import type { Actor, Role } from '../lib/types';
 
 const date = '2026-12-22', now = new Date(date + 'T07:00:00Z');
@@ -50,6 +50,61 @@ test('one delivery creates one approved unpaid invoice only on independent appro
   assert.deepEqual(read().livestockEntries, []);
 });
 
+test('duplicate feed lines are blocked at entry and approval while separate lots remain valid', () => {
+  for (const kind of ['opening','purchase']) {
+    const { act, target, balances, read } = store();
+    const duplicate = { ...bag, product:'  LAYERS   mash ', reorderKg: 20 };
+    const payload = { ...purchase, kind, lines: [bag, duplicate] };
+    assert.throws(() => act(clerk,'feed.save',payload), /Items 1 and 2/);
+    assert.throws(() => act(clerk,'feed.save',{ ...payload, lines:[{...bag,lot:'B 12'},{...duplicate,lot:' b  12 '}] }), /repeat/);
+    act(clerk,'feed.save',{ ...payload, lines:[{...bag,lot:'A'},{...duplicate,lot:'B'}] });
+    const entry = read().feedEntries![0];
+    entry.lines[1].lot = 'A'; // Simulate an older unchecked draft.
+    assert.throws(() => act(manager,'feed.approve',target()), /repeat/);
+    assert.equal(read().expenses.length,0);
+    assert.deepEqual(balances(),[]);
+    entry.lines[1].lot = 'B';
+    act(manager,'feed.approve',target());
+    assert.equal(balances()[0].availableKg,200);
+    assert.equal(read().expenses.length,kind==='purchase'?1:0);
+    assert.deepEqual(read().feedEntries![0].lines.map(l=>l.lot),['A','B']);
+  }
+});
+
+test('feed warnings compare fractional reorder amounts to the nearest gram', () => {
+  for (const quantity of [1, 1.001, 1.002, 8.008]) {
+    const { act, target, balances, read } = store();
+    const reorderKg = quantity === 8.008 ? 8.008 : 1.001;
+    act(clerk,'feed.save',{kind:'opening',date,lines:[{...loose,quantity,reorderKg}]});
+    act(manager,'feed.approve',target());
+    assert.equal(balances()[0].low,quantity <= reorderKg);
+    assert.equal(buildAttention(read(),clerk,now).some(a=>a.id.startsWith('feed-stock:')),quantity <= reorderKg);
+  }
+});
+
+test('feed exports use linked supplier payments and report amounts once across invoice lines', () => {
+  const { act, target, read } = store();
+  const rows = () => feedRegisterCsv(read().feedEntries!,read().expenses);
+  const column = (header:string) => {
+    const [headers,...items] = rows();
+    return items.map(item=>item[headers.indexOf(header)]);
+  };
+  act(clerk,'feed.save',purchase);
+  assert.deepEqual(column('Supplier payment status'),['','']);
+  act(manager,'feed.approve',target());
+  const id = read().expenses[0].id;
+  for (const [paid,label] of [[0,'Unpaid'],[90000,'Partially paid'],[193580,'Paid']] as const) {
+    if (paid) act(clerk,'expense.pay',{id,amount:paid-read().expenses[0].paid,date,reference:'PMT-'+paid});
+    assert.deepEqual(column('Supplier payment status'),[label,label]);
+    assert.deepEqual(column('Invoice total UGX'),[193580,undefined]);
+    assert.deepEqual(column('Paid UGX'),[paid,undefined]);
+    assert.deepEqual(column('Outstanding UGX'),[193580-paid,undefined]);
+  }
+  const [headers,first] = feedRegisterCsv(read().feedEntries!,[]);
+  assert.equal(first[headers.indexOf('Supplier payment status')],'Expense unavailable');
+  assert.equal(first[headers.indexOf('Outstanding UGX')],undefined);
+});
+
 test('stock keeps expired quantities separate and flags reorder and approaching expiry', () => {
   const { act, target, balances, read } = store();
   const opening = { date: '2026-12-18', kind: 'opening', lines: [{ ...bag, expiry: '2026-12-21', reorderKg: 120 }] };
@@ -90,7 +145,7 @@ test('returns, stale versions and cancelled entries never inflate stock or expen
   assert.throws(() => act(manager, 'feed.return', first), /Reason/);
   act(manager, 'feed.return', { ...first, reason: 'Wrong bag size' });
   assert.ok(previousWeekDrafts(read(), clerk, now).some(i => i.kind === 'feed'));
-  assert.ok(buildAttention(read(), clerk, now).some(i => i.target?.recordId === first.id));
+  assert.equal(buildAttention(read(), clerk, now).some(i => i.target?.recordId === first.id), false);
   assert.throws(() => act(manager, 'feed.approve', target()));
   assert.throws(() => act(clerk, 'feed.save', { ...purchase, ...target() }));
   act(clerk, 'feed.save', { ...draft, ...target(), lines: [loose] });
@@ -99,6 +154,29 @@ test('returns, stale versions and cancelled entries never inflate stock or expen
   assert.equal(balances().length, 0);
   assert.equal(read().expenses.length, 0);
   act(clerk, 'feed.save', purchase);
+});
+
+test('feed review and correction alerts expire at Monday midnight, stock alerts remain', () => {
+  const { act, target, read } = store();
+  const sunday = new Date('2026-12-27T23:59:59+03:00');
+  const monday = new Date('2026-12-28T00:00:00+03:00');
+  act(clerk, 'feed.save', {...purchase, lines:[{...bag, reorderKg:150}]});
+  act(manager, 'feed.approve', target());
+  act(clerk, 'feed.save', {...purchase, reference:'A-13',lines:[loose]});
+  const id = target().id;
+  for (const actor of [manager, clerk]) {
+    if (actor === clerk) act(manager,'feed.return',{...target(), reason:'Check bag size'});
+    const item = buildAttention(read(), actor, sunday).find(i=>i.target?.recordId === id)!;
+    assert.equal(attentionVisible(item, sunday.getTime()), true);
+    assert.equal(attentionVisible(item, monday.getTime()), false);
+    const after = buildAttention(read(), actor, monday);
+    assert.equal(after.some(i=>i.id.startsWith('feed-review:')),false);
+    assert.ok(after.some(i=>i.id.startsWith('feed-stock:')));
+    const drafts=previousWeekDrafts(read(),actor,monday);
+    assert.equal(drafts.length,1);
+    assert.deepEqual(drafts[0].target,{weekStart:'2026-12-21',date,recordId:id});
+    assert.equal(drafts[0].status,actor===manager?'Awaiting approval':'Needs correction');
+  }
 });
 
 test('book-only items cannot be submitted or approved, and historical lines stay out of feed balances', () => {

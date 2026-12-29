@@ -1,4 +1,5 @@
 import type { Action, Actor, EstateState, FoodEntry, FoodEntryKind, FoodItem } from './types';
+import { assertWorkDate } from './work-calendar';
 import { newId } from './id';
 import { casualClock } from './casual-register';
 import { todayKampala } from './format';
@@ -70,19 +71,28 @@ export function canApproveFood(actor: Actor, entry: FoodEntry): boolean {
 }
 
 /** Pending and returned entries never change stock. All arithmetic uses whole grams. */
-export function foodBalances(state: EstateState, asOf = todayKampala()): FoodBalance[] {
+export function foodBalances(state: EstateState, asOf = todayKampala(), pendingFrom?: string): FoodBalance[] {
   const end = validDate(asOf, 'Balance date');
   const entries = (state.foodEntries || []).filter(entry => entry.date <= end);
+  const inScope = (row: {date: string}) => !pendingFrom || row.date >= pendingFrom;
+  const reports = (state.foodDailyReports || []).filter(row => row.date <= end && inScope(row));
   return FOOD_ITEMS.map(item => {
-    const own = entries.filter(entry => entry.item === item), approved = own.filter(entry => entry.status === 'approved'), pending = own.filter(entry => entry.status === 'pending');
+    const own = entries.filter(entry => entry.item === item);
+    const approved = own.filter(entry => entry.status === 'approved');
+    const pending = own.filter(entry => entry.status === 'pending' && inScope(entry));
+    const pendingReports = reports.filter(row => row.status === 'pending' && row.issuedKg[item] > 0);
+    const individualGrams = pending.reduce((sum, entry) => entry.kind === 'usage' ? sum + grams(entry.quantityKg) : sum, 0n);
+    const combinedGrams = pendingReports.reduce((sum, row) => sum + grams(row.issuedKg[item]), 0n);
     return {
       item, label: FOOD_LABELS[item], balanceKg: netKg(approved),
       openingKg: sumKg(approved.filter(entry => entry.kind === 'opening')),
       restockedKg: sumKg(approved.filter(entry => entry.kind === 'restock')),
       usedKg: sumKg(approved.filter(entry => entry.kind === 'usage')),
       pendingInKg: sumKg(pending.filter(entry => entry.kind !== 'usage')),
-      pendingUsageKg: sumKg(pending.filter(entry => entry.kind === 'usage')),
-      pendingCount: pending.length, returnedCount: own.filter(entry => entry.status === 'returned').length,
+      pendingUsageKg: kilos(individualGrams + combinedGrams),
+      pendingCount: pending.length + pendingReports.length,
+      returnedCount: own.filter(entry => entry.status === 'returned' && inScope(entry)).length
+        + reports.filter(row => row.status === 'returned' && row.issuedKg[item] > 0).length,
     };
   });
 }
@@ -92,6 +102,8 @@ export function foodReport(state: EstateState, from: string, to: string): FoodRe
   const start = validDate(from, 'Report start'), end = validDate(to, 'Report end');
   if (start > end) fail('Report start must be on or before report end.');
   const all = state.foodEntries || [], within = all.filter(entry => entry.date >= start && entry.date <= end);
+  const reports = (state.foodDailyReports || []).filter(row => row.date >= start && row.date <= end);
+  const records = [...within, ...reports];
   const entries = sorted(within.filter(entry => entry.status === 'approved'));
   const rows = FOOD_ITEMS.map(item => {
     const before = all.filter(entry => entry.item === item && entry.status === 'approved' && entry.date < start);
@@ -100,7 +112,8 @@ export function foodReport(state: EstateState, from: string, to: string): FoodRe
       item, label: FOOD_LABELS[item], openingKg: netKg(before), openingAddedKg: sumKg(own.filter(entry => entry.kind === 'opening')),
       restockedKg: sumKg(restocks), usedKg: sumKg(own.filter(entry => entry.kind === 'usage')),
       closingKg: netKg([...before, ...own]), restockCost: totalCost(restocks), approvedEntries: own.length,
-      pendingCount: within.filter(entry => entry.item === item && entry.status === 'pending').length,
+      pendingCount: within.filter(entry => entry.item === item && entry.status === 'pending').length
+        + reports.filter(row => row.status === 'pending' && row.issuedKg[item] > 0).length,
     };
   });
   const dailyMap = new Map<string, Record<FoodItem, bigint>>();
@@ -109,7 +122,7 @@ export function foodReport(state: EstateState, from: string, to: string): FoodRe
     day[entry.item] += grams(entry.quantityKg); dailyMap.set(entry.date, day);
   }
   const daily = [...dailyMap].sort(([a], [b]) => a.localeCompare(b)).map(([date, day]) => ({ date, beans: kilos(day.beans), posho: kilos(day.posho), salt: kilos(day.salt), totalKg: kilos(day.beans + day.posho + day.salt) }));
-  return { from: start, to: end, rows, daily, entries, pendingCount: within.filter(entry => entry.status === 'pending').length, returnedCount: within.filter(entry => entry.status === 'returned').length, totalUsageKg: sumKg(entries.filter(entry => entry.kind === 'usage')) };
+  return { from: start, to: end, rows, daily, entries, pendingCount: records.filter(entry => entry.status === 'pending').length, returnedCount: records.filter(entry => entry.status === 'returned').length, totalUsageKg: sumKg(entries.filter(entry => entry.kind === 'usage')) };
 }
 
 function openingConflict(entries: FoodEntry[], item: FoodItem, date: string, excludeId?: string): boolean {
@@ -140,6 +153,19 @@ function assertStockTimeline(entries: FoodEntry[], item: FoodItem): void {
 /** Validate every approved food ledger independently before committing a bulk issue. */
 export function assertFoodStockTimelines(entries: FoodEntry[]): void {
   for (const item of FOOD_ITEMS) assertStockTimeline(entries, item);
+}
+
+function validateMovement(state: EstateState, entry: FoodEntry): void {
+  if (entry.kind === 'opening') return;
+  if (entry.kind === 'usage') assertWorkDate(state, entry.date);
+  const key = (value?: string) => (value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const duplicate = state.foodEntries?.some(row =>
+    row.id !== entry.id && row.status !== 'cancelled' && row.kind === entry.kind &&
+    row.date === entry.date && row.item === entry.item && grams(row.quantityKg) === grams(entry.quantityKg) &&
+    key(row.source) === key(entry.source) && (entry.kind === 'restock'
+      ? key(row.supplier) === key(entry.supplier)
+      : key(row.recipient) === key(entry.recipient) && key(row.meal) === key(entry.meal)));
+  if (duplicate) fail(`Duplicate ${FOOD_LABELS[entry.item]} ${entry.kind} for this date and reference. Check the ledger or use the separate book line for a different transaction.`);
 }
 
 /** Applies only to a private cloned state from applyAction; the caller supplies the shared audit event. */
@@ -177,6 +203,7 @@ export function applyFoodAction(state: EstateState, action: Action, actor: Actor
       recordedAt: old?.recordedAt || now, recordedBy: old?.recordedBy || actorId, recordedByName: old?.recordedByName || actorName,
       ...(old ? { updatedAt: now, updatedBy: actorId, updatedByName: actorName, reviewNote: old.reviewNote, reviewedAt: old.reviewedAt, reviewedBy: old.reviewedBy, reviewedByName: old.reviewedByName } : {}),
     };
+    validateMovement(state, entry);
     validateOpening(entries, entry);
     if (old) entries[entries.indexOf(old)] = entry; else entries.push(entry);
     return { before, after: entry };
@@ -193,6 +220,7 @@ export function applyFoodAction(state: EstateState, action: Action, actor: Actor
     if (!canApproveFood(actor, old)) fail('A different manager account must review a pending food entry.');
     if (action.type === 'food.approve') {
       if (validDate(old.date) > today) fail('Food entries cannot be approved before their work date.');
+      validateMovement(state, old);
       validateOpening(entries, old);
       old.status = 'approved'; old.approvedAt = now; old.approvedBy = actorId; old.approvedByName = actorName;
       assertStockTimeline(entries, old.item);

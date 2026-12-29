@@ -1,4 +1,6 @@
 import { getDatabase } from './local-store';
+import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { hostedEstate, identity } from './auth';
 import { onlineIdentity } from './online-auth';
 import type { Change } from './online-store';
@@ -20,7 +22,10 @@ async function localSnapshot() {
   const row = await db.prepare('SELECT * FROM estate_state WHERE id = ?').bind('horte').first<StateRow>();
   if (!row) throw new ApiError('The estate could not be opened. Please retry.', 503);
   const policy = await db.prepare("SELECT weekly_casual_start, weekly_plucker_start FROM estate_policy WHERE id = ?").bind("horte").first<{ weekly_casual_start: string; weekly_plucker_start: string }>();
-  const records = await db.prepare('SELECT collection, data_json FROM estate_records').all<{ collection: string; data_json: string }>();
+  const records = await db.prepare(`SELECT r.collection, r.data_json, u.id AS login_id
+    FROM estate_records r LEFT JOIN auth_users u
+    ON r.collection = 'members' AND u.email = r.record_id COLLATE NOCASE`)
+    .all<{ collection: string; data_json: string; login_id: string | null }>();
   return { row, policy, records: records.results };
 }
 
@@ -36,7 +41,12 @@ export async function estate(request: Request) {
   state.weeklyPluckerStart = policy?.weekly_plucker_start;
   for (const item of records) {
     const key = item.collection as typeof collections[number];
-    if (collections.includes(key)) (state[key] as unknown[]).push(JSON.parse(item.data_json));
+    if (!collections.includes(key)) continue;
+    const record = JSON.parse(item.data_json);
+    // Older requisitions identify their submitter only by login ID.
+    if (key === 'members' && item.login_id && record.roles?.includes('manager'))
+      record.authUserId ??= item.login_id;
+    (state[key] as unknown[]).push(record);
   }
   if (online && row.owner_id === user.id && !state.members.some(m => m.email === user.email))
     state.members.unshift({ email: user.email, name: 'Estate director', active: true, roles: ['director'], authUserId: user.id });
@@ -71,21 +81,32 @@ export function visibleState(state: EstateState, actor: Actor): EstateState {
 }
 export async function mutate(request: Request) {
   checkOrigin(request);
-  const body = await request.json() as { operationId: string; revision: number; action: Action };
+  const body = await request.json() as { operationId: string; revision: number; action: Action; actorId?: string };
   if (!body.operationId || !/^[a-zA-Z0-9-]{12,80}$/.test(body.operationId)) throw new ApiError('A valid operation reference is required.');
   if (!body.action || typeof body.action.type !== 'string' || !body.action.payload || !Number.isInteger(body.revision)) throw new ApiError('The record is incomplete. Refresh and try again.');
   const current = await estate(request);
+  if (body.actorId !== undefined && body.actorId !== current.actor.id)
+    throw new ApiError('The signed-in account changed. Sign in again before retrying this save.', 403);
   const cloud = hostedEstate() ? await import('./online-store') : null;
   const db = cloud ? null : getDatabase();
   const previous = () => cloud ? cloud.priorOperation(body.operationId) : db!.prepare('SELECT id, actor_id, action_type, payload_json FROM audit_log WHERE id = ?').bind(body.operationId).first<RecordedOperation>();
   const prior = await previous();
   if (prior) { sameOperation(prior, current.actor, body.action); const fresh = await estate(request); return response({ state: visibleState(fresh.state, fresh.actor), actor: fresh.actor, revision: fresh.revision, replayed: true }); }
-  if (body.revision !== current.revision) throw new ApiError('Another record was saved while you were editing. Your screen has been refreshed; review and save again.', 409);
-  if (body.action.type === 'transfer.send' && body.action.payload.attachmentId !== undefined) {
-    if (!db) throw new ApiError('Online receipt storage has not been configured.', 503);
-    const evidence = body.action.payload.attachmentId;
-    if (typeof evidence !== 'string' || !await db.prepare('SELECT id FROM attachments WHERE id = ? AND uploaded_by = ?').bind(evidence, current.actor.id).first())
-      throw new ApiError('Upload evidence from this director account.');
+  if (body.revision !== current.revision) throw new ApiError('Another record was saved while you were editing. Review the latest records before saving again.', 409);
+  const { type, payload } = body.action;
+  if (['transfer.send', 'expense.save', 'receipt.save'].includes(type) && payload.attachmentId !== undefined) {
+    if (!db) throw new ApiError('Online file storage is unavailable. Keep the original and enter the reference instead.');
+    const evidence = payload.attachmentId;
+    const existing = type === 'expense.save' ? current.state.expenses : type === 'receipt.save' ? current.state.receipts : [];
+    const retained = existing.some(record => record.id === payload.id && record.attachmentId === evidence);
+    if (typeof evidence !== 'string') throw new ApiError('Choose a valid attachment.');
+    const file = await db.prepare('SELECT object_key, size_bytes, uploaded_by FROM attachments WHERE id = ?').bind(evidence)
+      .first<{ object_key: string; size_bytes: number; uploaded_by: string }>();
+    if (!file || (!retained && file.uploaded_by !== current.actor.id) || !/^[a-f0-9-]{36}$/.test(file.object_key))
+      throw new ApiError('Upload the evidence from your own account.');
+    const info = await stat(join(db.directory, 'uploads', file.object_key)).catch(() => null);
+    if (!info?.isFile() || info.size !== file.size_bytes)
+      throw new ApiError('The attachment is missing or incomplete. Upload the original again.');
   }
   const next = applyAction(current.state, body.action, current.actor);
   const now = new Date().toISOString();

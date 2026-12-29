@@ -7,7 +7,8 @@
 export type TeaTrendPoint = Readonly<{
   label: string;
   fieldKg: number;
-  factoryKg: number;
+  factoryKg: number | null;
+  matchedFieldKg?: number;
 }>;
 
 export type PaperChartPoint = Readonly<{
@@ -69,7 +70,13 @@ function svgPath(points: readonly PaperChartPoint[]): string {
 }
 
 export function buildPrintableTeaTrend(series: readonly TeaTrendPoint[]): PrintableTeaTrend {
-  const rows = series.map(row => ({ label: row.label, fieldKg: validKg(row.fieldKg), factoryKg: validKg(row.factoryKg) }));
+  const rows = series.map(row => ({
+    label: row.label,
+    fieldKg: validKg(row.fieldKg),
+    factoryKg: validKg(row.factoryKg ?? 0),
+    matched: row.factoryKg !== null && Number.isFinite(row.factoryKg) &&
+      (row.factoryKg > 0 || (row.factoryKg === 0 && !!row.matchedFieldKg)),
+  }));
   const highest = Math.max(1, ...rows.map(row => Math.max(row.fieldKg, row.factoryKg)));
   const step = axisStep(highest);
   const topValue = step * 4;
@@ -79,7 +86,12 @@ export function buildPrintableTeaTrend(series: readonly TeaTrendPoint[]): Printa
   const fieldPoints = rows.map((row, i) => ({ x: xFor(i), y: yFor(row.fieldKg), value: row.fieldKg }));
   // A missing factory receipt is pending, not a 0 kg factory delivery.
   // Draw factory marks only for dates with an actually recorded factory weight.
-  const factoryPoints = rows.flatMap((row, i) => row.factoryKg > 0 ? [{ x: xFor(i), y: yFor(row.factoryKg), value: row.factoryKg }] : []);
+  const segments: PaperChartPoint[][] = [];
+  rows.forEach((row, i) => {
+    if (!row.matched) return;
+    if (!segments.length || series[i - 1].factoryKg === null) segments.push([]);
+    segments[segments.length - 1].push({ x: xFor(i), y: yFor(row.factoryKg), value: row.factoryKg });
+  });
   const labelCount = Math.min(6, rows.length);
   const labelIndices = [...new Set(Array.from({ length: labelCount }, (_, i) => labelCount <= 1 ? 0 : Math.round(i * (rows.length - 1) / (labelCount - 1))))];
 
@@ -91,9 +103,9 @@ export function buildPrintableTeaTrend(series: readonly TeaTrendPoint[]): Printa
     plotTop: TOP,
     plotBottom: BOTTOM,
     fieldPath: svgPath(fieldPoints),
-    factoryPath: svgPath(factoryPoints),
+    factoryPath: segments.map(svgPath).join(' '),
     fieldPoints: fieldPoints.filter(point => point.value > 0),
-    factoryPoints,
+    factoryPoints: segments.flat(),
     grid: Array.from({ length: 5 }, (_, i) => ({ value: step * i, y: yFor(step * i), label: valueLabel(step * i) })),
     labels: labelIndices.map(i => ({ x: xFor(i), label: rows[i].label })),
   };

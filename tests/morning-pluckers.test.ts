@@ -4,7 +4,7 @@ import { applyAction, emptyState, getWeek } from '../lib/domain';
 import { calculateDailyFood } from '../lib/food-calculator';
 import { morningPluckerCheckInOpen, morningPluckerRoster } from '../lib/morning-pluckers';
 import { previousWeekDrafts } from '../lib/drafts';
-import { buildAttention } from '../lib/attention';
+import { attentionVisible, buildAttention, floatingAttention } from '../lib/attention';
 import type { Actor, EstateState, Person } from '../lib/types';
 
 const DATE = '2026-12-14', WEEK = DATE;
@@ -109,10 +109,15 @@ test('morning: earlier-week marked but unfinished attendance appears as a separa
 
 test('morning: notification countdown to 10 AM clears after report; after 10 remains a non-countdown task',()=>{
   let s=init();let alerts=buildAttention(s,clerk,instant('09:30:00'));
-  assert.ok(alerts.find(a=>a.id===`plucker-morning:${DATE}`)?.dueAt?.includes('07:00:00.000Z'));
+  const reminder=alerts.find(a=>a.id===`plucker-morning:${DATE}`);
+  assert.ok(reminder && reminder.dueAt?.includes('07:00:00.000Z'));
+  assert.equal(floatingAttention([reminder],instant('09:59:59').getTime(),{}),reminder);
+  assert.equal(attentionVisible(reminder,instant('10:00:00').getTime()),false);
+  assert.equal(floatingAttention([reminder],instant('10:00:00').getTime(),{}),undefined);
   alerts=buildAttention(s,clerk,instant('10:00:00'));
   const post=alerts.find(a=>a.id===`plucker-morning:${DATE}`);
   assert.ok(post);assert.equal(post?.floating,undefined);
+  assert.equal(post.actionLabel,'Finish morning report');
   s=report(s,'10:05:00');assert.equal(buildAttention(s,clerk,instant('10:06:00')).some(a=>a.id===`plucker-morning:${DATE}`),false);
 });
 

@@ -15,6 +15,8 @@ export interface DailyFoodEstimate {
   morningRoster: number;
   morningStatus: 'final' | 'pending' | 'off-duty' | 'no-pluckers';
   totalPeople: number;
+  roundPosho: boolean;
+  roundBeans: boolean;
   fieldKg: number | null;
   reportStatus: 'final-plucking' | 'final-zero' | 'pending' | 'off-duty';
   noPluckingOverride: boolean;
@@ -28,7 +30,8 @@ function validDate(date: string): boolean {
   return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === date && Number(date.slice(0, 4)) >= 1900;
 }
 
-export function calculateDailyFood(state: EstateState, date: string): DailyFoodEstimate {
+export function calculateDailyFood(state: EstateState, date: string, rounding: {posho?: boolean; beans?: boolean} = {}): DailyFoodEstimate {
+  const {posho: roundPosho = false, beans: roundBeans = false} = rounding;
   if (!validDate(date)) throw new Error('Choose a valid food calculation date.');
   const attendance = new Map(state.attendance.filter(row => row.date === date).map(row => [row.personId, row]));
   const staff = state.people.filter((person): person is Person => person.kind === 'staff');
@@ -51,11 +54,11 @@ export function calculateDailyFood(state: EstateState, date: string): DailyFoodE
 
   return {
     date, staffPresent, staffNotMarked, pluckersPresent, morningRoster: roster.length,
-    morningStatus, totalPeople, fieldKg: leaf?.totalKg ?? null, reportStatus,
+    morningStatus, totalPeople, roundPosho, roundBeans, fieldKg: leaf?.totalKg ?? null, reportStatus,
     noPluckingOverride, canPrefill,
     quantities: {
-      posho: Math.round(totalPeople / 4 * 1000) / 1000,
-      beans: Math.round(totalPeople / 5 * 1000) / 1000,
+      posho: roundPosho ? Math.round(totalPeople / 4) : totalPeople / 4,
+      beans: roundBeans ? Math.round(totalPeople / 8) : Math.floor(totalPeople / 8),
       salt: totalPeople ? 0.5 : 0,
     },
   };

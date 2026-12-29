@@ -2,6 +2,8 @@ import { assertStockAvailable, cropMovement, TEA_INPUT_UNITS } from './tea-input
 import { newId } from './id';
 import type { Actor, CoffeeEntry, EstateState, Action } from './types';
 import { todayKampala } from './format';
+import { assertPreviousDraftWeek } from './work-weeks';
+import { assertWorkDate } from './work-calendar';
 
 function fail(message: string): never {
   throw new Error(message);
@@ -28,7 +30,7 @@ const quantity = (v: unknown, label: string, positive = true) => {
     typeof v !== 'number' ||
     !Number.isFinite(v) ||
     v < 0 ||
-    (positive && v === 0) ||
+    ((positive || v > 0) && Math.round(v * 1000) === 0) ||
     v > 100000000 ||
     Math.abs(v * 1000 - Math.round(v * 1000)) > 0.00001
   )
@@ -74,6 +76,40 @@ export function coffeeSummary(state: EstateState, from: string, to: string) {
     rows,
   };
 }
+const normalized = (value = '') => value.trim().replace(/\s+/g, ' ').toLowerCase();
+
+// Recheck at approval so a pending record created before these checks cannot double-post.
+function validateCoffeeRecord(state: EstateState, entry: CoffeeEntry) {
+  const rows = state.coffeeEntries || [];
+  quantity(entry.quantity, 'Coffee quantity');
+  const other = (row: CoffeeEntry) =>
+    row.id !== entry.id && row.status !== 'cancelled' && row.kind === entry.kind;
+  if (entry.kind === 'drying') {
+    const harvest = rows.find(row => row.id === entry.batchId && row.kind === 'harvest' && row.status === 'approved');
+    if (!harvest) fail('Choose an approved harvest batch before recording drying.');
+    if (entry.date < harvest.date) fail('Drying date cannot precede its harvest date.');
+    if (entry.quantity > harvest.quantity) fail('Dried coffee cannot exceed the batch harvest weight.');
+    if (normalized(entry.block) !== normalized(harvest.block))
+      fail('The drying block must match the harvest block. Select the correct harvest batch.');
+    if (rows.some(row => other(row) && row.batchId === entry.batchId))
+      fail('This harvest batch already has a drying entry. Review the existing drying record.');
+    return;
+  }
+
+  if (entry.kind === 'input') assertStockAvailable(state, cropMovement(entry, 'coffee'));
+  const duplicate = rows.some(row =>
+    other(row) && row.date === entry.date && normalized(row.block) === normalized(entry.block) &&
+    normalized(row.reference) === normalized(entry.reference) && row.quantity === entry.quantity &&
+    (entry.kind === 'harvest' || (
+      normalized(row.item) === normalized(entry.item) && row.unit === entry.unit &&
+      normalized(row.inputCategory) === normalized(entry.inputCategory) &&
+      normalized(row.productBatch) === normalized(entry.productBatch)
+    )));
+  if (duplicate)
+    fail('Duplicate coffee ' + (entry.kind === 'input' ? 'application' : 'harvest') +
+      '. Review the existing record or enter the distinct book line for a separate activity.');
+}
+
 export function applyCoffeeAction(
   state: EstateState,
   action: Action,
@@ -96,6 +132,8 @@ export function applyCoffeeAction(
     if (existing && existing.kind !== kind) fail('Changing an existing coffee activity type is not allowed.');
     const workDate = date(payload.date);
     if (workDate > currentDay) fail('A coffee activity cannot be dated in the future.');
+    assertWorkDate(state, workDate);
+    if (existing) assertPreviousDraftWeek(existing.date, workDate, now, 'This coffee draft');
     const item = text(payload.item, 'Input or product', true, 120);
     const block = text(payload.block, 'Coffee block', true, 120);
     const unit = text(payload.unit, 'Unit', true) as CoffeeEntry['unit'];
@@ -103,19 +141,6 @@ export function applyCoffeeAction(
     if (kind !== 'input' && unit !== 'kg') fail('Harvest and drying quantities must use kilograms.');
     const qty = quantity(payload.quantity, 'Coffee quantity');
     const batchId = kind === 'drying' ? text(payload.batchId, 'Harvest batch', true) : undefined;
-    if (kind === 'drying') {
-      const harvest = records.find((e) => e.id === batchId && e.kind === 'harvest');
-      if (!harvest || harvest.status !== 'approved')
-        fail('Choose an approved harvest batch before recording drying.');
-      if (workDate < harvest.date) fail('Drying date cannot precede its harvest date.');
-      if (qty > harvest.quantity) fail('Dried coffee cannot exceed the batch harvest weight.');
-      if (
-        records.some(
-          (e) => e.kind === 'drying' && e.batchId === batchId && e.status !== 'cancelled' && e.id !== existing?.id,
-        )
-      )
-        fail('This harvest batch already has a drying entry. Review the existing drying record.');
-    }
     if (
       kind === 'harvest' &&
       existing &&
@@ -159,10 +184,8 @@ export function applyCoffeeAction(
       updatedByName: actor.name,
     };
     if (stored.moisturePct !== undefined && stored.moisturePct > 100) fail('Moisture must be between 0 and 100%.');
-    if (kind === 'input') {
-      stored.stockLinked = true;
-      assertStockAvailable(state, cropMovement(stored, 'coffee'));
-    }
+    if (kind === 'input') stored.stockLinked = true;
+    validateCoffeeRecord(state, stored);
     if (existing) records[records.indexOf(existing)] = stored;
     else records.push(stored);
     return { before: existing || null, after: stored };
@@ -171,14 +194,9 @@ export function applyCoffeeAction(
   if (payload.version !== existing.version) fail('The coffee entry has changed. Refresh and review it.');
   if (action.type === 'coffee.approve') {
     if (!coffeeCanApprove(actor, existing)) fail('Only a separate manager may approve a pending coffee entry.');
-    if (existing.kind === 'input') assertStockAvailable(state, cropMovement(existing, 'coffee'));
-    if (existing.kind === 'drying') {
-      const harvest = records.find(
-        (e) => e.id === existing.batchId && e.status === 'approved' && e.kind === 'harvest',
-      );
-      if (!harvest || existing.quantity > harvest.quantity || existing.date < harvest.date)
-        fail('The approved harvest batch does not support this drying result.');
-    }
+    if (date(existing.date) > currentDay) fail('A coffee activity cannot be approved before its date.');
+    assertWorkDate(state, existing.date);
+    validateCoffeeRecord(state, existing);
     const updated = {
       ...existing,
       status: 'approved' as const,

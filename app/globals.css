@@ -918,7 +918,7 @@ th.register-person { background:#fafbf8; }
 .recruitment-table td:nth-child(2) { white-space: normal; min-width: 140px; overflow-wrap: anywhere; }
 @media screen and (max-width: 1000px) { .recruitment-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .recruitment-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } .recruitment-create { grid-column: 1 / -1; width: 100%; } .recruitment-page > .recruitment-card { padding: 20px; } }
 @media screen and (max-width: 600px) { .recruitment-page { gap: 18px; } .recruitment-page > .recruitment-card, .recruitment-week { padding: 16px; } .recruitment-fields { grid-template-columns: minmax(0, 1fr); gap: 14px; } .recruitment-stats .stat-card { min-width: 0; padding: 13px; } .recruitment-card-heading > div:nth-child(2) { min-width: 0; } .recruitment-clock { gap: 8px; } .recruitment-card-heading h2 { font-size: 17px; } }
-@media print { .recruitment-form,.recruitment-create,.recruitment-table th:last-child,.recruitment-table td:last-child { display: none !important; } }
+@media print { .recruitment-form,.recruitment-create,.recruitment-table .register-action,.recruitment-table th:last-child,.recruitment-table td:last-child { display: none !important; } }
 
 /* People & attendance: display-only daily dashboard. */
 .daily-attendance { gap:22px; min-width:0; }
@@ -962,6 +962,15 @@ th.register-person { background:#fafbf8; }
 .attendance-pending { display:flex; align-items:center; gap:12px; padding:18px; border-radius:10px; background:#f5f4ec; color:#746333; line-height:1.6; }
 .attendance-pending svg { flex-shrink:0; }
 .attendance-pluckers .attendance-stats { margin:0 0 18px; }
+.plucker-comparison { list-style:none; padding:0; margin:12px 0; }
+.plucker-comparison li { display:grid; grid-template-columns:minmax(0, 1.5fr) 1fr 1fr 1.4fr; align-items:center; gap:12px; padding:14px 0; border-top:1px solid var(--border); overflow-wrap:anywhere; break-inside:avoid; }
+.plucker-comparison strong, .plucker-comparison small { display:block; }
+.plucker-comparison small { color:var(--muted-foreground); margin-bottom:3px; }
+.plucker-comparison .badge { justify-self:start; white-space:normal; }
+@media screen and (max-width:760px) {
+  .plucker-comparison li { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .plucker-comparison li > :first-child, .plucker-comparison .badge { grid-column:1/-1; }
+}
 .attendance-footnote { margin-top:14px; font-size:12px; line-height:1.6; }
 .attendance-staff-summary { display:flex; flex-wrap:wrap; gap:10px 20px; padding:14px 0; border-bottom:1px solid #e4e9e0; }
 .attendance-staff-summary strong { font-variant-numeric:tabular-nums; }
@@ -1575,7 +1584,7 @@ th.register-person { background:#fafbf8; }
 }
 @media (max-width:460px){
   .topbar-actions {gap:3px}
-  .topbar-actions > .icon-button[aria-label="How HORTE works"],.topbar-actions>.account-pill {display:none}
+  .topbar-actions>.account-pill {display:none}
   .watch-digital-glyph>span:first-child {font-size:60px}
 }
 @media print {.horte-watch{display:none!important}}
@@ -2054,12 +2063,31 @@ body { color:var(--ink); font-size:15px; line-height:1.5; background:var(--canva
   .horte-auth-landscape > :is(span,p,div) { display:none; }
 }
 @media (max-width:520px) {
-  .horte-login-page { background:white; padding:0; align-items:start; }
-  .horte-auth { margin:0; border:0; box-shadow:none; border-radius:0; max-width:none; }
-  .horte-login-page > .loading-screen { min-height:100svh; }
-  .horte-login-page > .settings-card, .horte-login-page > .page-error { margin:20px; }
+  .horte-login-page { padding:20px clamp(14px,calc(25vw - 69px),44px); }
+  .horte-auth { border-radius:16px; }
+  .horte-auth-landscape { height:auto; aspect-ratio:3.55; width:100%; }
+  .horte-auth-form { padding:clamp(20px,3svh,28px) clamp(18px,6.5vw,32px); }
+  .horte-login-brand { width:clamp(94px,14svh,118px); margin-bottom:16px; }
+  .horte-auth h1 { font-size:clamp(23px,6vw,27px); }
+  .horte-auth-subtitle { font-size:14px; margin-top:5px; }
+  .horte-auth .input:not(:focus) { background:#e8f1fc; }
+  .horte-auth-fields { margin-top:19px; gap:13px; }
+  .horte-auth-form-bottom { font-size:12px; }
 }
-@media (max-height:720px) and (max-width:800px), print { .horte-auth-landscape { display:none; } }
+@media (max-height:720px) and (max-width:800px) {
+  .horte-login-page { padding-block:9px; }
+  .horte-auth-form { padding-block:18px; }
+  .horte-login-brand { width:94px; margin-bottom:12px; }
+  .horte-auth h1 { font-size:23px; }
+  .horte-auth-subtitle { font-size:13px; }
+  .horte-auth-fields { margin-top:16px; gap:11px; }
+  .horte-auth .field { gap:5px; font-size:13px; }
+  .horte-auth .input, .horte-auth-submit { min-height:44px; }
+  .horte-auth-submit { margin-top:3px; }
+  .horte-auth-hint { font-size:12px; line-height:1.5; }
+  .horte-auth-form-bottom { margin-top:14px; padding-top:11px; }
+}
+@media print { .horte-auth-landscape { display:none; } }
 /* Payroll week controls */
 @media screen {
   .payroll-root > :is(.page-heading,.tabs,.stat-grid) { margin-bottom:0; }
@@ -2259,7 +2287,6 @@ body { color:var(--ink); font-size:15px; line-height:1.5; background:var(--canva
   .topbar-actions .connection-status { display:none; }
 }
 @media (max-width:1050px) {
-  .topbar-actions > .icon-button[aria-label="How HORTE works"] { display:none; }
   .topbar .account-pill .account-text { display:none; }
 }
 @media (max-width:760px) {
@@ -2334,10 +2361,13 @@ body { color:var(--ink); font-size:15px; line-height:1.5; background:var(--canva
 
 /* Green leaf PDF fix: Recharts may shrink/animate away at print time.
    Display an immediately available, fixed-viewBox vector chart only on paper. */
-.analytics-print-leaf { display:none; margin:0; }
+.analytics-print-leaf, .analytics-print-payroll { display:none; margin:0; }
 @media print {
-  .analytics-charts { grid-template-columns:minmax(0,1fr) !important; }
-  .analytics-chart-wrap { display:none !important; }
+  .analytics-charts, .analytics-split { grid-template-columns:minmax(0,1fr) !important; }
+  .analytics-table-scroll { overflow:visible; }
+  .analytics-table { min-width:0; }
+  .analytics-chart-wrap, .analytics-chart-small { display:none !important; }
+  .analytics-print-payroll { display:block; width:100%; height:auto; break-inside:avoid; }
   .analytics-print-leaf {
     display:block !important;
     width:100%;

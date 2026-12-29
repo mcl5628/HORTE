@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Coffee, Leaf, PackagePlus, Sun, Download, ShieldCheck, Pencil, CheckCircle2 } from 'lucide-react';
 import type { CoffeeEntry, PageProps } from '@/lib/types';
 import { coffeeCanRecord, coffeeCanApprove, coffeeSummary, coffeeBatchBalance } from '@/lib/coffee';
-import { addDays, todayKampala, exportCSV, prettyDate } from '@/lib/format';
+import { addDays, mondayOf, todayKampala, exportCSV, prettyDate } from '@/lib/format';
 import { Badge, Button, Empty, Field, Help, Input, Modal, PageHeading, Panel, Select, Stat } from './ui';
 
 const labels: Record<CoffeeEntry['kind'], string> = {
@@ -59,19 +59,24 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
     ? { from: initialRecordWeek, to: addDays(initialRecordWeek, 6) < today ? addDays(initialRecordWeek, 6) : today }
     : { from: `${today.slice(0, 7)}-01`, to: today });
   const [dates, setDates] = useState(range);
+  const validDates = !!dates.from && !!dates.to && dates.from <= dates.to && dates.to <= today;
+  const rangeChanged = dates.from !== range.from || dates.to !== range.to;
+  const showReport = validDates && !rangeChanged;
   const report = useMemo(() => coffeeSummary(state, range.from, range.to), [state, range]);
   const inputTotals =
     report.inputTotals.map((t) => kg(t.quantity) + ' ' + t.unit).join(' · ') || 'No approved inputs';
   const approvedHarvests = entries.filter((e) => e.kind === 'harvest' && e.status === 'approved');
+  const harvestById = new Map(approvedHarvests.map(row => [row.id, row]));
   const pendingCount = entries.filter((e) => e.status === 'pending').length;
   const all = entries
     .filter(
       (e) =>
         (kind === 'all' || e.kind === kind) &&
         (status === 'all' || e.status === status) &&
-        `${e.date} ${e.item} ${e.block} ${e.reference} ${e.supplier || ''} ${e.notes || ''}`
+        [e.id, e.batchId, e.productBatch, e.date, e.item, e.block, e.reference,
+          e.batchId && harvestById.get(e.batchId)?.reference, e.supplier, e.notes].join(' ')
           .toLowerCase()
-          .includes(search.toLowerCase()),
+          .includes(search.trim().toLowerCase()),
     )
     .sort((a, b) => b.date.localeCompare(a.date) || b.recordedAt.localeCompare(a.recordedAt));
   function open(kind: CoffeeEntry['kind'], entry?: CoffeeEntry) {
@@ -108,6 +113,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
     const original = editor && editor !== 'new' ? editor : null;
     const payload = {
       ...form,
+      block: form.kind === 'drying' ? harvest?.block : form.block,
       quantity: Number(form.quantity),
       areaAcres: form.areaAcres === '' ? undefined : Number(form.areaAcres),
       bags: form.bags === '' ? undefined : Number(form.bags),
@@ -134,7 +140,9 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
     }
   }
   const editing = editor && editor !== 'new' ? editor : null;
-  const harvest = entries.find((e) => e.id === form.batchId);
+  const harvest = harvestById.get(form.batchId);
+  const reviewHarvest = review?.batchId ? harvestById.get(review.batchId) : undefined;
+  const earlierWeek = editing && editing.date < mondayOf(today) ? mondayOf(editing.date) : undefined;
   return (
     <div className="stack">
       <PageHeading
@@ -148,7 +156,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
           </Button>
         )}
       </PageHeading>
-      <div className="stat-grid">
+      {showReport && <div className="stat-grid">
         <Stat
           label="Harvested this period"
           value={`${kg(report.harvestedKg)} kg`}
@@ -168,7 +176,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
           icon={<ShieldCheck size={18} />}
           note="Across all dates"
         />
-      </div>
+      </div>}
       <Panel>
         <div className="stack">
           <div className="section-heading">
@@ -206,12 +214,13 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
         <div className="stack">
           <div className="section-heading">
             <h2>Period totals</h2>
-            <span className="muted">Approved entries only · activity dates</span>
+            <span className="muted">{showReport ? `Approved activity · ${prettyDate(range.from)} – ${prettyDate(range.to)}` : 'Choose the reporting period'}</span>
           </div>
           <div className="form-grid">
             <Field label="From">
               <Input
                 type="date"
+                max={today}
                 value={dates.from}
                 onChange={(e) => setDates((d) => ({ ...d, from: e.target.value }))}
               />
@@ -219,6 +228,8 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
             <Field label="To">
               <Input
                 type="date"
+                min={dates.from || undefined}
+                max={today}
                 value={dates.to}
                 onChange={(e) => setDates((d) => ({ ...d, to: e.target.value }))}
               />
@@ -227,34 +238,40 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
           <div className="heading-actions">
             <Button
               variant="secondary"
-              disabled={!dates.from || !dates.to || dates.from > dates.to}
+              disabled={!validDates}
               onClick={() => setRange(dates)}
             >
               Generate report
             </Button>
             <Button
               variant="secondary"
+              disabled={!showReport}
               onClick={() =>
                 exportCSV(`horte-coffee-${range.from}-to-${range.to}.csv`, [
-                  ['Date', 'Activity', 'Block', 'Product', 'Batch', 'Quantity', 'Unit', 'Reference', 'Status'],
-                  ...report.rows.map((e) => [
-                    e.date,
-                    labels[e.kind],
-                    e.block,
-                    e.item,
-                    e.batchId || e.id,
-                    e.quantity,
-                    e.unit,
-                    e.reference,
-                    e.status,
-                  ]),
+                  ['Date', 'Activity', 'Block', 'Product', 'Quantity', 'Unit', 'Reference', 'Status',
+                    'Record ID', 'Harvest batch ID', 'Product lot', 'Input type', 'Application method',
+                    'Area (acres)', 'Supplier', 'Harvest form', 'Bags', 'Drying method', 'Moisture (%)',
+                    'Storage', 'Original wet kg', 'Recovery (%)'],
+                  ...report.rows.map((e) => {
+                    const wet = e.batchId && harvestById.get(e.batchId)?.quantity;
+                    return [
+                      e.date, labels[e.kind], e.block, e.item, e.quantity, e.unit, e.reference, e.status,
+                      e.id, e.kind === 'harvest' ? e.id : e.batchId,
+                      e.kind === 'input' ? e.productBatch : '', e.kind === 'input' ? e.inputCategory : '',
+                      e.inputMethod, e.areaAcres, e.supplier, e.kind === 'harvest' ? e.harvestForm : '',
+                      e.bags, e.kind === 'drying' ? e.dryingMethod : '', e.moisturePct, e.storage,
+                      wet, wet ? Math.round(1000 * e.quantity / wet) / 10 : '',
+                    ];
+                  }),
                 ])
               }
             >
               <Download size={16} /> Export CSV
             </Button>
           </div>
-          <div className="form-grid">
+          {!validDates ? <Help tone="warning">Choose a valid date range ending today or earlier.</Help>
+            : rangeChanged ? <Help>Choose Generate report to apply the dates before exporting.</Help>
+            : <div className="form-grid">
             <div>
               <strong>Harvest</strong>
               <p>{kg(report.harvestedKg)} kg</p>
@@ -271,7 +288,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
               <strong>Approved records</strong>
               <p>{report.rows.length}</p>
             </div>
-          </div>
+          </div>}
           <Help>
             The harvest and drying totals represent activities dated within the chosen period. The wet-to-dry
             recovery is shown per linked batch rather than dividing unrelated period totals.
@@ -310,7 +327,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
             aria-label="Find coffee record"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search batch, input, block or reference"
+            placeholder="Search ID, harvest batch, product lot, block or reference"
           />
           {!all.length ? (
             <Empty
@@ -430,7 +447,8 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
               <Input
                 required
                 type="date"
-                max={today}
+                min={earlierWeek}
+                max={earlierWeek ? addDays(earlierWeek, 5) : today}
                 value={form.date}
                 onChange={(e) => set('date', e.target.value)}
               />
@@ -438,9 +456,10 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
             <Field label="Block / garden">
               <Input
                 required
-                value={form.block}
+                readOnly={form.kind === 'drying'}
+                value={form.kind === 'drying' ? harvest?.block || '' : form.block}
                 onChange={(e) => set('block', e.target.value)}
-                placeholder="e.g. Coffee Block A"
+                placeholder={form.kind === 'drying' ? 'Select a harvest batch below' : 'e.g. Coffee Block A'}
               />
             </Field>{' '}
             {form.kind === 'input' ? (
@@ -472,7 +491,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
                 required
                 type="number"
                 min="0.001"
-                max="100000000"
+                max={form.kind === 'drying' ? harvest?.quantity : 100000000}
                 step="0.001"
                 value={form.quantity}
                 onChange={(e) => set('quantity', e.target.value)}
@@ -481,7 +500,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
             <Field label="Unit">
               <Input readOnly value={form.unit} />
             </Field>
-            <Field label="Source-book / voucher reference">
+            <Field label="Source-book / voucher reference" hint="Use a separate book line for each distinct load or application.">
               <Input required value={form.reference} onChange={(e) => set('reference', e.target.value)} />
             </Field>
             {form.kind === 'input' && (
@@ -548,15 +567,16 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
                       )
                       .map((e) => (
                         <option value={e.id} key={e.id}>
-                          {e.date} · {e.block} · {kg(e.quantity)} kg · {e.reference}
+                          {e.date} · {e.block} · {kg(e.quantity)} kg · {e.reference} · {e.id}
                         </option>
                       ))}
                   </Select>
                 </Field>
                 {harvest && (
                   <Help>
-                    Original wet harvest: {kg(harvest.quantity)} kg · Drying recovery will be calculated
-                    automatically.
+                    {harvest.block} · {kg(harvest.quantity)} kg wet
+                    {Number(form.quantity) > harvest.quantity ? ' · Dry weight exceeds wet weight' :
+                      Number(form.quantity) > 0 && harvest.quantity > 0 && ` · ${(Number(form.quantity) / harvest.quantity * 100).toFixed(1)}% recovery`}
                   </Help>
                 )}
                 <Field label="Drying method">
@@ -591,6 +611,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
               </>
             )}
           </div>
+          {earlierWeek && <Help>Keep this correction in the week of {prettyDate(earlierWeek)}.</Help>}
           <Field label="Notes">
             <textarea
               className="input"
@@ -625,25 +646,43 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
             <p>
               {prettyDate(review.date)} · {review.block} · {kg(review.quantity)} {review.unit}
             </p>
-            <p>Reference: {review.reference}</p>
+            <p>Book reference · {review.reference}</p>
+            <p>{review.kind === 'harvest' ? 'Harvest batch' : 'Record ID'} · {review.id}</p>
+            {review.kind === 'input' && <>
+              {review.inputCategory && <p>Input type · {review.inputCategory}</p>}
+              {review.productBatch && <p>Product lot · {review.productBatch}</p>}
+              {review.inputMethod && <p>Application method · {review.inputMethod}</p>}
+              {review.areaAcres != null && <p>Area treated · {kg(review.areaAcres)} acres</p>}
+            </>}
+            {review.kind === 'harvest' && review.harvestForm && <p>Harvest form · {review.harvestForm}</p>}
+            {review.kind !== 'input' && review.bags != null && <p>Bags · {kg(review.bags)}</p>}
+            {review.kind === 'drying' && <>
+              {review.dryingMethod && <p>Drying method · {review.dryingMethod}</p>}
+              <p>Harvest batch · {review.batchId}</p>
+              {reviewHarvest && reviewHarvest.quantity > 0 ? <Help>
+                {prettyDate(reviewHarvest.date)} · {reviewHarvest.block} · {reviewHarvest.reference}
+                <br />{kg(reviewHarvest.quantity)} kg wet · {kg(review.quantity)} kg dry · {(100 * review.quantity / reviewHarvest.quantity).toFixed(1)}% recovery
+              </Help> : <Help tone="warning">The approved harvest weight is unavailable.</Help>}
+            </>}
             {review.kind === 'input' && (
               <Help>
-                {review.stockLinked
+                {review.status === 'cancelled' ? 'Cancelled. No stock deducted.' : review.stockLinked
                   ? review.status === 'approved'
                     ? 'Deducted from Store.'
                     : 'This quantity leaves the shared store on approval.'
                   : 'Earlier record without a stock link. Edit pending entries to select a product before approval.'}
               </Help>
             )}
-            {review.batchId && <p>Harvest batch: {review.batchId}</p>}
             {review.supplier && <p>Supplier: {review.supplier}</p>}
             {review.moisturePct !== undefined && <p>Moisture: {review.moisturePct}%</p>}
             {review.storage && <p>Stored at: {review.storage}</p>}
             {review.notes && <p>Notes: {review.notes}</p>}
-            {review.reviewNote && <Help>Review note: {review.reviewNote}</Help>}
+            {review.reviewNote && <Help>{review.status === 'cancelled' ? 'Cancellation reason' : 'Correction requested'} · {review.reviewNote}</Help>}
             <p className="muted">
-              Recorded by {review.recordedByName};{' '}
-              {review.approvedAt ? `approved by ${review.approvedByName}` : 'awaiting approval'}.
+              Recorded by {review.recordedByName} · {review.status === 'approved'
+                ? `Approved by ${review.approvedByName || 'manager'}`
+                : review.status === 'cancelled' ? 'Cancelled'
+                : review.status === 'returned' ? 'Returned for correction' : 'Awaiting approval'}.
             </p>
             {((manager && review.status === 'pending') ||
               (canEdit && ['pending', 'returned'].includes(review.status))) && (

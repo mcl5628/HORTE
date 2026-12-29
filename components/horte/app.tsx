@@ -7,7 +7,7 @@ import type { EstateState, Actor, Action, PageProps, Team } from '@/lib/types';
 import { TEAMS, TEAM_LABELS } from '@/lib/types';
 import { addDays, currency, money, number, todayKampala, mondayOf, weekLabel, prettyDate, hasRole } from '@/lib/format';
 import { emptyState, calculatePayroll, calculateCash, getWeek, deliveryFieldKg, receiptFactoryShares, plannedPaymentDate } from '@/lib/domain';
-import { overviewLeaf, workDayLabel } from '@/lib/overview';
+import { overviewLeaf, overviewWages, workDayLabel } from '@/lib/overview';
 import { DirectorDashboard } from './director-dashboard';
 import { WorkCalendarPage, CalendarSummary } from './work-calendar';
 import { reconcilePayroll } from '@/lib/payroll-reconciliation';
@@ -36,7 +36,7 @@ import { PayrollPage, RatesPage } from './finance';
 import { ExpensesPage, ProductionPage, AuditPage, SettingsPage, activityLabel } from './management';
 import { Badge, Button, Panel, PageHeading, Stat, Help, Empty, Modal, IconButton } from './ui';
 
-import { clearSharedDeadline, readIdleSession, SessionTimeout, type IdleSession } from './session-timeout';
+import { clearSharedDeadline, readIdleSession, SessionTimeout, type ActivityControl, type IdleSession } from './session-timeout';
 
 const nav = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'ESTATE' },
@@ -85,6 +85,7 @@ export function Overview(props: PageProps & {
   const week = getWeek(state, weekStart);
   const payroll = calculatePayroll(state, weekStart);
   const cash = calculateCash(state, weekStart);
+  const wageFunds = overviewWages(state, weekStart, cash);
   const openPayroll = (payrollTab: 'transfers' | 'reconciliation' | 'forecast' | 'weekly' | 'payments', recordId?: string) =>
     onNavigate('payroll', { weekStart, payrollTab, recordId });
   const casualIds=new Set(state.people.filter(p=>p.kind==='casual').map(p=>p.id));
@@ -121,23 +122,26 @@ export function Overview(props: PageProps & {
         {!dates.length ? 'No working days scheduled' : (final ? 'Approved work through ' : plannedPaymentDate(week) ? 'Last workday ' : 'Default week end ') + workDayLabel(end)}
       </p>
       <div className="progress-track"><div className="progress-fill" style={{width:`${progress}%`}}/></div>
-      <div className="cash-detail"><span>Received from director</span><strong>{money(cash.received)}</strong></div>
+      <div className="cash-detail"><span>Physical cash on hand</span><strong>{money(cash.expected)}</strong></div>
+      <div className="cash-detail"><span>Wages in Mobile Money</span><strong>{money(wageFunds.wallet)}</strong></div>
+      {wageFunds.pending > 0 && <div className="cash-detail"><span>Pending or disputed</span><strong>{money(wageFunds.pending)}</strong></div>}
       <div className="cash-detail"><span>Paid to workers</span><strong>{money(cash.paid)}</strong></div>
-      <div className="cash-detail">
-        <span>{final ? 'Unpaid balance' : 'Unfunded wages so far'}</span>
-        <strong>{money(final ? cash.owed : cash.owed - cash.reserved)}</strong>
-      </div>
+      <div className="cash-detail"><span>{final ? 'Unpaid wages' : 'Unpaid provisional wages'}</span><strong>{money(cash.owed)}</strong></div>
+      {wageFunds.toWithdraw > 0 && <div className="cash-detail"><span>To withdraw for wages</span><strong>{money(wageFunds.toWithdraw)}</strong></div>}
+      <div className="cash-detail"><span>Additional wage funding needed</span><strong>{money(wageFunds.unfunded)}</strong></div>
       <div className="help-note">
-        {final ? cash.owed ? 'Pay the approved balance and record each worker’s acknowledgement.' : 'All approved wages have been paid.'
+        {wageFunds.pending > 0 && <>Pending and disputed transfers count towards funding until resolved. Only physical cash can be paid out. </>}
+        {final ? cash.owed ? 'Record each worker’s acknowledgement after payment.' : 'All approved wages have been paid.'
           : 'Wages use recorded attendance and field weights. Funding estimates are excluded.'}
       </div>
+      {(wageFunds.wallet > 0 || wageFunds.pending > 0) && <Button variant="ghost" onClick={()=>openPayroll('transfers')}>Review Mobile Money</Button>}
       <Button variant="secondary" onClick={()=>openPayroll(final?'payments':'weekly')}>
         {final?'View payments':'Review weekly payroll'}
       </Button>
     </Panel></div>
     <div className="dashboard-grid"><Panel><div className="panel-header"><div><h2>Recent tea deliveries</h2><p>From the field to Muzizi Tea Factory</p></div><Button variant="ghost" onClick={()=>navigate('tea')}>View all</Button></div>{recent.length?<div className="table-wrap"><table className="data-table"><thead><tr><th>Delivery</th><th className="numeric">Field kg</th><th className="numeric">Factory kg</th><th>Status</th></tr></thead><tbody>{recent.map(d=>{const field=deliveryFieldKg(d),match=matches.get(d.id);const covered=match&&Math.abs(match.field-field)<.001;return <tr key={d.id}><td><strong>{d.code}</strong><small>{prettyDate(d.date,{day:'numeric',month:'short'})} · {d.vehicle||'Hired truck'}</small></td><td className="numeric">{number(field)}</td><td className="numeric">{match?number(match.factory):'—'}</td><td><Badge tone={covered?'green':match?'blue':'amber'}>{covered?'Matched':match?'Part matched':'Awaiting receipt'}</Badge></td></tr>;})}</tbody></table></div>:<Empty title="No deliveries this week" description="Create a load from the recorded field weighings, then match the factory receipt when it returns."><Button variant="secondary" onClick={()=>navigate('tea')}>Open tea deliveries</Button></Empty>}</Panel>
     <Panel><div className="panel-header"><div><h2>Across the estate</h2><p>Recorded labour by crop</p></div><Sprout size={19} color="#829875"/></div>{([{crop:'tea',label:'Tea fields',icon:Leaf},{crop:'coffee',label:'Coffee',icon:Coffee},{crop:'hass',label:'Hass avocado',icon:Sprout}] as const).map(c=>{const rows=payroll.filter(r=>r.quantity>0 && (c.crop==='tea'?r.team.startsWith('tea'):r.team===c.crop));return <div className="crop-row" key={c.crop}><div className={`crop-icon ${c.crop}`}><c.icon size={19}/></div><div className="crop-row-main"><strong>{c.label}</strong><small>{new Set(rows.map(r=>r.workerId)).size} workers with recorded activity</small></div><div className="crop-row-total">{currency(rows.reduce((s,r)=>s+r.gross,0))}<small>UGX earned</small></div></div>;})}<div style={{padding:'14px 22px',fontSize:12,color:'#8c997e'}}>Tea includes pluckers and shamba casuals.</div></Panel></div>
-    <div className="two-column"><Panel><div className="panel-header"><div><h2>Needs your attention</h2><p>A few things to keep the week moving</p></div><ClipboardListIcon/></div><div className="action-list">{olderDrafts.length>0&&<button className="action-item" onClick={()=>navigate('drafts')}><Archive/><div>{olderDrafts.length} previous-week drafts<small>Kept in their original weeks for separate completion</small></div><ChevronRight size={16}/></button>}<button className="action-item" onClick={()=>navigate('tea')}><ReceiptText/><div>{pending.length?`${pending.length} ${pending.length===1?'delivery awaits':'deliveries await'} complete receipts`:'Selected-week factory records are up to date'}<small>Keep pending factory figures separate from confirmed weights</small></div><ChevronRight size={16}/></button><button className="action-item" onClick={()=>navigate(missingRates?'rates':'register')}><NotebookPen/><div>{missingRates?`${missingRates} work entries need a rate`:missingDays?`${missingDays} daily entries need confirmation`:'Daily work and attendance'}<small>Review worker IDs, quantities and source-book references</small></div><ChevronRight size={16}/></button><button className="action-item" onClick={()=>openPayroll(final?'payments':'weekly')}><Wallet/><div>{final ? cash.owed ? `${money(cash.owed)} in outstanding wages` : 'Payroll settled' : 'Review recorded wages'}<small>{final?'Check payouts against the approved register':`Complete actual work through ${workDayLabel(end)} before approval`}</small></div><ChevronRight size={16}/></button></div></Panel><Panel><div className="panel-header"><div><h2>Latest activity</h2><p>Entries and approvals, with a clear trail</p></div><Button variant="ghost" onClick={()=>navigate('audit')}>View all</Button></div><div className="action-list">{state.audit.length?[...state.audit].slice(-3).reverse().map(a=><div className="action-item" key={a.id}><CheckCircle2/><div>{activityLabel(a.action)}<small>{a.actor} · {new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'Africa/Kampala'}).format(new Date(a.at))}</small></div></div>):<div style={{padding:'18px 0 26px',fontSize:14,color:'#8a977d'}}>Your first saved record will appear here.</div>}</div></Panel></div>
+    <div className="two-column"><Panel><div className="panel-header"><div><h2>Needs your attention</h2><p>A few things to keep the week moving</p></div><ClipboardListIcon/></div><div className="action-list">{olderDrafts.length>0&&<button className="action-item" onClick={()=>navigate('drafts')}><Archive/><div>{olderDrafts.length} previous-week drafts<small>Kept in their original weeks for separate completion</small></div><ChevronRight size={16}/></button>}<button className="action-item" onClick={()=>navigate('tea')}><ReceiptText/><div>{pending.length?`${pending.length} ${pending.length===1?'delivery awaits':'deliveries await'} complete receipts`:'Selected-week factory records are up to date'}<small>Keep pending factory figures separate from confirmed weights</small></div><ChevronRight size={16}/></button><button className="action-item" onClick={()=>navigate(missingRates?'rates':'register')}><NotebookPen/><div>{missingRates?`${missingRates} work entries need a rate`:missingDays?`${missingDays} daily entries need confirmation`:'Daily work and attendance'}<small>Review worker IDs, quantities and source-book references</small></div><ChevronRight size={16}/></button><button className="action-item" onClick={()=>openPayroll(final?'payments':'weekly')}><Wallet/><div>{final ? cash.owed ? `${money(cash.owed)} in outstanding wages` : 'Payroll settled' : 'Review recorded wages'}<small>{final?'Check payouts against the approved register':`Complete actual work through ${workDayLabel(end)} before approval`}</small></div><ChevronRight size={16}/></button></div></Panel><Panel><div className="panel-header"><div><h2>Latest activity</h2><p>Entries and approvals, with a clear trail</p></div><Button variant="ghost" onClick={()=>navigate('audit')}>View all</Button></div><div className="action-list">{state.audit.length?[...state.audit].slice(-3).reverse().map(a=><div className="action-item" key={a.id}><CheckCircle2/><div>{activityLabel(a)}<small>{a.actor} · {new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'Africa/Kampala'}).format(new Date(a.at))}</small></div></div>):<div style={{padding:'18px 0 26px',fontSize:14,color:'#8a977d'}}>Your first saved record will appear here.</div>}</div></Panel></div>
   </>;
 }
 function ClipboardListIcon(){return <NotebookPen size={19} color="#829875"/>;}
@@ -154,6 +158,8 @@ export default function HorteApp() {
 
 function Workspace({ onExpire }: { onExpire: () => void }) {
   const [session, setSession] = useState<IdleSession | null>(null);
+  const activityControl = useRef<ActivityControl | null>(null);
+  const [signingOut,setSigningOut] = useState(false);
   const [state,setState]=useState<EstateState>(emptyState); const stateRef=useRef(state);
   const [actor,setActor]=useState<Actor>(signedOutActor); const actorRef=useRef(actor);
   const [view,setView]=useState('overview'); const [registerTeam,setRegisterTeam]=useState<Team|'staff'|undefined>(); const [payrollTab,setPayrollTab]=useState<'transfers'|'reconciliation'|'forecast'|'weekly'|'payments'|'cash'>('forecast'); const [weekStart,setWeek]=useState(mondayOf(todayKampala())); const [selectedDate,setSelectedDate]=useState(todayKampala());
@@ -208,16 +214,24 @@ function Workspace({ onExpire }: { onExpire: () => void }) {
   }
   async function logout() {
     if(busyRef.current)return;busyRef.current=true;setBusy(true);
+    const deadline = activityControl.current?.stop() ?? session?.deadline;
+    setSigningOut(true);
+    // Discard any background state read started before the sign-out.
+    requestNumber.current++;
     try {
-      const response=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'logout'})});
+      const response=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'logout'}),signal:AbortSignal.timeout(15000)});
       const data=await response.json() as {ok?:boolean;error?:string};
       if(!response.ok||!data.ok)throw new Error(data.error||'Sign-out was not completed. Please retry.');
       if (session) clearSharedDeadline(session.id);
       setSession(null);
       snapshot(emptyState(),signedOutActor,0);setEpoch(value=>value+1);setMenu(false);navigate('overview');
       await fetchLive();
-    } catch(cause) {notify(cause instanceof Error?cause.message:'The HORTE server could not be reached.','error');}
-    finally {busyRef.current=false;setBusy(false);}
+    } catch(cause) {
+      if (!session || !deadline || Date.now() >= deadline) return onExpire();
+      setSession({...session,deadline});
+      notify(cause instanceof Error?cause.message:'The HORTE server could not be reached.','error');
+    }
+    finally {busyRef.current=false;setBusy(false);setSigningOut(false);}
   }
   useEffect(()=>{
     const media=window.matchMedia('(max-width:760px)');
@@ -261,17 +275,64 @@ function Workspace({ onExpire }: { onExpire: () => void }) {
     catch {setServerReachable(false);throw new Error('The HORTE server could not be reached. Keep this form open and retry when the server is running.');}
     setServerReachable(true);const data=await result.json() as ServerData;return{result,data};
   }
-  async function dispatch(type:string,payload:Record<string,unknown>={}){if(busyRef.current)return false;busyRef.current=true;setBusy(true);try{const action={type,payload};
-    let pending:PendingOperation|null=null;try{pending=JSON.parse(sessionStorage.getItem(PENDING_KEY)||'null');}catch{}
-    if(pending){if(pending.actorId!==actorRef.current.id)throw new Error('A previous account has an unresolved save. Sign back in with that account before retrying.');const recovered=await send(pending);if(recovered.result.ok&&recovered.data.state&&recovered.data.actor){snapshot(recovered.data.state,recovered.data.actor,recovered.data.revision);sessionStorage.removeItem(PENDING_KEY);setEpoch(v=>v+1);notify('The previous save is confirmed. Reopen the current record before continuing.');return false;}if(recovered.result.status<500){sessionStorage.removeItem(PENDING_KEY);await fetchLive(false);setEpoch(v=>v+1);throw new Error(recovered.data.error||'The previous entry needs to be reviewed.');}throw new Error(recovered.data.error||'The previous save could not yet be confirmed. Retry when connected.');}
-    const operation:PendingOperation={operationId:newId(),revision:revision.current,action,actorId:actorRef.current.id};sessionStorage.setItem(PENDING_KEY,JSON.stringify(operation));const {result,data}=await send(operation);
-    if(!result.ok||!data.state||!data.actor){if(result.status<500)sessionStorage.removeItem(PENDING_KEY);if(result.status===401||result.status===403)await fetchLive(false);if(result.status===409){await fetchLive(false);setEpoch(v=>v+1);throw new Error('Another user saved a change. Your form has closed; reopen the current record to review it before saving.');}throw new Error(data.error||'The save could not be confirmed. Retry when connected.');}
-    sessionStorage.removeItem(PENDING_KEY);snapshot(data.state,data.actor,data.revision);notify('Record saved to your estate.');return true;
-  }catch(e){notify(e instanceof Error?e.message:'The save could not be confirmed. Check your connection and retry.','error');return false;}finally{busyRef.current=false;setBusy(false);}}
+  async function dispatch(type:string,payload:Record<string,unknown>={}){
+    if (busyRef.current) return false;
+    busyRef.current=true;
+    setBusy(true);
+    // A background read started before this save must not restore an older revision.
+    requestNumber.current++;
+    try {
+      const actorId=actorRef.current.id;
+      const key=PENDING_KEY+':'+actorId;
+      const legacy=sessionStorage.getItem(PENDING_KEY);
+      if (legacy && JSON.parse(legacy).actorId===actorId && !sessionStorage.getItem(key)) {
+        sessionStorage.setItem(key,legacy);
+        sessionStorage.removeItem(PENDING_KEY);
+      }
+      const pending:PendingOperation|null=JSON.parse(sessionStorage.getItem(key)||'null');
+      const action={type,payload};
+      if (pending && pending.actorId!==actorId) throw new Error('Sign in with the original account to retry this save.');
+      const different=pending && JSON.stringify(pending.action)!==JSON.stringify(action);
+      if (different && !window.confirm('An earlier save ('+pending.action.type+') is unconfirmed. Retry only that save? This will close the current form without saving its changes. Choose Cancel to keep your entries.')) return false;
+      const operation=pending ?? {operationId:newId(),revision:revision.current,action,actorId};
+      if (!pending) sessionStorage.setItem(key,JSON.stringify(operation));
+      const {result,data}=await send(operation);
+      if (!result.ok || !data.state || !data.actor) {
+        if (result.status===401 || result.status===403) {
+          // A sign-in failure cannot tell us whether an earlier attempt committed.
+          await fetchLive(false);
+        } else if (result.status===409) {
+          sessionStorage.removeItem(key);
+          if (window.confirm((data.error || 'Another user saved a change.')+' Your changes were not saved. Refresh and discard your entries? Choose Cancel to keep the form open and copy your work before refreshing.')) {
+            await fetchLive();
+          }
+          return false;
+        } else if (result.status>=400 && result.status<500 && ![408,429].includes(result.status)) {
+          sessionStorage.removeItem(key);
+        }
+        throw new Error(data.error||'The save could not be confirmed. Retry when connected.');
+      }
+      sessionStorage.removeItem(key);
+      snapshot(data.state,data.actor,data.revision);
+      if (different) {
+        setEpoch(v=>v+1);
+        notify('The previous save is confirmed. Reopen the current record before continuing.');
+        return false;
+      }
+      notify('Record saved to your estate.');
+      return true;
+    } catch(e) {
+      notify(e instanceof Error?e.message:'The save could not be confirmed. Check your connection and retry.','error');
+      return false;
+    } finally {
+      busyRef.current=false;
+      setBusy(false);
+    }
+  }
   const props:PageProps={state,actor,dispatch,busy,weekStart,setWeekStart:selectWeek,selectedDate,setSelectedDate,notify,recordId:recordTarget.recordId,initialRecordWeek:recordTarget.weekStart};
   let page=<Overview {...props} navigate={navigate} onNavigate={openAttention}/>;
   if(view==='calendar')page=<WorkCalendarPage key={weekStart} {...props} picker={<WeeklyPicker week={weekStart} onChange={selectWeek}/>}/>;
-  if(view==='analytics')page=<AnalyticsPage {...props}/>;if(view==='drafts')page=<DraftsPage {...props} onNavigate={openAttention}/>;if(view==='foods')page=<Foods {...props}/>;if(view==='coffee')page=<CoffeePage {...props}/>;if(view==='livestock')page=<LivestockPage {...props}/>;if(view==='hass')page=<HassPage {...props}/>;if(view==='inputs')page=<StorePage key={recordTarget.recordId ?? "store"} {...props}/>;if(view==='tea-inputs')page=<TeaInputsPage key="tea" {...props}/>;if(view==='workers')page=<DailyAttendancePage {...props}/>;if(view==='recruitment')page=<RecruitmentPage {...props} openRegister={team=>{setRegisterTeam(team);navigate('register');}}/>;if(view==='register')page=<RegisterPage {...props} initialTeam={registerTeam}/>;if(view==='tea')page=<TeaPage {...props}/>;if(view==='payroll')page=<PayrollPage {...props} initialTab={payrollTab}/>;if(view==='rates')page=<RatesPage {...props}/>;if(view==='expenses')page=<ExpensesPage {...props}/>;if(view==='production')page=<ProductionPage {...props}/>;if(view==='reports')page=<ReportsPage key={actor.id} />;if(view==='audit')page=<AuditPage {...props}/>;if(view==='settings')page=<SettingsPage {...props} onCredentialsChanged={()=>fetchLive(false)}/>;
+  if(view==='analytics')page=<AnalyticsPage {...props}/>;if(view==='drafts')page=<DraftsPage {...props} onNavigate={openAttention}/>;if(view==='foods')page=<Foods {...props}/>;if(view==='coffee')page=<CoffeePage {...props}/>;if(view==='livestock')page=<LivestockPage {...props}/>;if(view==='hass')page=<HassPage {...props}/>;if(view==='inputs')page=<StorePage key={recordTarget.recordId ?? "store"} {...props}/>;if(view==='tea-inputs')page=<TeaInputsPage key="tea" {...props}/>;if(view==='workers')page=<DailyAttendancePage {...props}/>;if(view==='recruitment')page=<RecruitmentPage {...props} openRegister={team=>{setRegisterTeam(team);navigate('register');}}/>;if(view==='register')page=<RegisterPage {...props} initialTeam={registerTeam}/>;if(view==='tea')page=<TeaPage {...props}/>;if(view==='payroll')page=<PayrollPage {...props} initialTab={payrollTab}/>;if(view==='rates')page=<RatesPage {...props}/>;if(view==='expenses')page=<ExpensesPage {...props}/>;if(view==='production')page=<ProductionPage {...props}/>;if(view==='reports')page=<ReportsPage key={actor.id} />;if(view==='audit')page=<AuditPage {...props}/>;if(view==='settings')page=<SettingsPage {...props} onNavigate={openAttention} onCredentialsChanged={()=>fetchLive(false)}/>;
   const content = loading ? (
     <div className="loading-screen"><LoaderCircle size={28} className="spin"/><strong>Opening your estate</strong><span>Bringing your records together…</span></div>
   ) : error && (errorStatus===401 || errorStatus===403) ? (
@@ -282,9 +343,10 @@ function Workspace({ onExpire }: { onExpire: () => void }) {
     <div className="page-body" key={`${view}-${epoch}`}>{page}</div>
   );
 
+  if (signingOut) return <main className="horte-login-page"><div className="loading-screen" role="status">Signing out…</div></main>;
   if (!actor.id) return <main className="horte-login-page">{content}</main>;
 
-  return <div className="app-shell">{session && <SessionTimeout session={session} onExpire={onExpire}/>}<button className={`nav-backdrop ${menu?'visible':''}`} aria-label="Close navigation" onClick={()=>setMenu(false)}/><aside className={`sidebar ${menu?'open':''}`} inert={isMobile&&!menu}><div className="brand horte-brand"><div className="horte-brand-card"><Image src="/horte-logo.webp" alt="HORTE — Hippos of the River Tea Estate" width={960} height={531} unoptimized className="horte-brand-image" priority /></div>{menu&&<button className="icon-button horte-brand-close" aria-label="Close navigation menu" onClick={()=>setMenu(false)}><X/></button>}</div><nav className="nav" aria-label="Main navigation">{nav.filter(n=>!supervisorOnly||['overview','calendar','register','workers','reports'].includes(n.id)).map(n=><div key={n.id}>{n.group&&<div className="nav-group">{n.group}</div>}<button className={`nav-link ${view===n.id?'active':''}`} aria-current={view===n.id?'page':undefined} onClick={()=>navigate(n.id)}><n.icon/><span className="nav-link-label">{director && n.id === 'overview' ? 'Director dashboard' : n.label}</span><SidebarAttentionBadge summary={activeSidebarAttention} view={n.id}/></button></div>)}</nav><div className="sidebar-footer"><div className="sidebar-estate">Hippos of the River<br/>Tea Estate<small>Tea · Coffee · Hass avocado</small></div><span className="sidebar-credit">Built by <strong>MCL Tech</strong></span></div></aside><div className="shell-main" inert={isMobile&&menu}><header className="topbar"><div className="topbar-title"><IconButton className="mobile-menu-button" aria-label="Open navigation menu" onClick={()=>setMenu(true)}><Menu/></IconButton><span className="breadcrumb-root">Estate workspace</span><ChevronRight className="breadcrumb-root" size={14}/><strong>{viewLabel}</strong></div>
+  return <div className="app-shell">{session && <SessionTimeout control={activityControl} session={session} onExpire={onExpire}/>}<button className={`nav-backdrop ${menu?'visible':''}`} aria-label="Close navigation" onClick={()=>setMenu(false)}/><aside className={`sidebar ${menu?'open':''}`} inert={isMobile&&!menu}><div className="brand horte-brand"><div className="horte-brand-card"><Image src="/horte-logo.webp" alt="HORTE — Hippos of the River Tea Estate" width={960} height={531} unoptimized className="horte-brand-image" priority /></div>{menu&&<button className="icon-button horte-brand-close" aria-label="Close navigation menu" onClick={()=>setMenu(false)}><X/></button>}</div><nav className="nav" aria-label="Main navigation">{nav.filter(n=>!supervisorOnly||['overview','calendar','register','workers','reports'].includes(n.id)).map(n=><div key={n.id}>{n.group&&<div className="nav-group">{n.group}</div>}<button className={`nav-link ${view===n.id?'active':''}`} aria-current={view===n.id?'page':undefined} onClick={()=>navigate(n.id)}><n.icon/><span className="nav-link-label">{director && n.id === 'overview' ? 'Director dashboard' : n.label}</span><SidebarAttentionBadge summary={activeSidebarAttention} view={n.id}/></button></div>)}</nav><div className="sidebar-footer"><div className="sidebar-estate">Hippos of the River<br/>Tea Estate<small>Tea · Coffee · Hass avocado</small></div><span className="sidebar-credit">Built by <strong>MCL Tech</strong></span></div></aside><div className="shell-main" inert={isMobile&&menu}><header className="topbar"><div className="topbar-title"><IconButton className="mobile-menu-button" aria-label="Open navigation menu" onClick={()=>setMenu(true)}><Menu/></IconButton><span className="breadcrumb-root">Estate workspace</span><ChevronRight className="breadcrumb-root" size={14}/><strong>{viewLabel}</strong></div>
       <AccountActions actor={actor} mobile={isMobile} busy={busy} loading={loading} error={error}
         connected={serverReachable} unread={!!activeSidebarAttention?.unread}
         onRefresh={() => void fetchLive()} onLogout={() => void logout()} onHelp={() => setHelp(true)}

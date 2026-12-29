@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { animalLabel, animalRegister, eggIntervals, sessionNames, type EggInterval } from '@/lib/animals';
+import { eggWarning, animalLabel, animalRegister, eggIntervals, sessionNames, type EggInterval } from '@/lib/animals';
 import { sessionIndex } from '@/lib/animal-production';
 import { EGGS_PER_TRAY, eggLabel, eggStockThrough } from '@/lib/eggs';
 import { number, todayKampala } from '@/lib/format';
@@ -32,6 +32,8 @@ export function EggCollection({ props, initial, close, openPoultry }: {
     (e.profile?.stage === 'layer' || (e.kind === 'change' && e.stage === 'layer')));
   const total = Number(count);
   const valid = count !== '' && Number.isSafeInteger(total) && total >= 0;
+  const daily = Object.values(row).reduce((sum, e) => sum + (e?.quantity || 0), 0);
+  const warning = valid && batch ? eggWarning(daily + total, batch.count) : '';
   const trays = Math.floor(total / EGGS_PER_TRAY);
   const loose = total % EGGS_PER_TRAY;
   const stock = validDate ? eggStockThrough(entries, date).stock : 0;
@@ -90,8 +92,9 @@ export function EggCollection({ props, initial, close, openPoultry }: {
           <div>Approved stock through this date · {eggLabel(stock)}</div>
           <div>With this collection · <strong>{eggLabel(stock + total)}</strong></div>
         </Help></div>}
-        <Field label={valid && total === 0 ? 'Reason for zero eggs' : 'Notes (optional)'}>
-          <Input key={date + batchId + interval} name="note" maxLength={250} required={valid && total === 0}/>
+        {warning && <Help>{warning}</Help>}
+        <Field label={warning ? 'Explanation for extra eggs' : valid && total === 0 ? 'Reason for zero eggs' : 'Notes (optional)'}>
+          <Input key={date + batchId + interval} name="note" maxLength={250} required={!!warning || (valid && total === 0)}/>
         </Field>
       </>}
       <div className="form-actions">

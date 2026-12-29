@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyAction, availableRequisitionExpenses, calculateCash, calculatePayroll, canCancelPreviousRequisition, emptyState, expenseAwaitingRequisitionApproval, expenseDetailsLocked, getTeaSummary, getWeek, previewRequisition, REQUISITION_CANCELLATION_REASON_MAX } from '../lib/domain';
 import { previousWeekDrafts } from '../lib/drafts';
+import { readWeighingDraft, writeWeighingDraft } from '../lib/weighing-draft';
 import { canCreateFoodOpening, foodBalances, foodReport } from '../lib/food';
 import { currentWorkWeek, inWorkWeek, isPreviousWeek, workWeekOf } from '../lib/work-weeks';
 import type { Actor, EstateState, Expense, FoodEntry, PayRequisition, Person } from '../lib/types';
@@ -13,6 +14,34 @@ const manager: Actor = { id: 'draft-manager', name: 'Manager', email: 'manager@h
 const director: Actor = { id: 'draft-director', name: 'Director', email: 'director@horte.test', roles: ['director'], today: '2026-12-18' };
 const supervisor: Actor = { id: 'draft-supervisor', name: 'Supervisor', email: 'supervisor@horte.test', roles: ['supervisor'], team: 'tea_pluckers' };
 const instant = (date: string, time = '12:00:00') => new Date(`${date}T${time}+03:00`);
+test('weighing drafts preserve zeros and the book reference per clerk, workday and environment', () => {
+  const entries = new Map<string,string>();
+  const localStorage = {
+    getItem: (key:string) => entries.get(key),
+    setItem: (key:string, value:string) => entries.set(key,value),
+    removeItem: (key:string) => entries.delete(key),
+  };
+  const draft = {weights:{one:'12.25',two:'0'},source:'Page 9'};
+  Object.defineProperty(globalThis,'window',{configurable:true,value:{localStorage}});
+  try {
+    assert.equal(writeWeighingDraft(clerk,CURRENT,draft),true);
+    assert.deepEqual(readWeighingDraft(clerk,CURRENT),{draft,temporary:false});
+    assert.equal(readWeighingDraft({...clerk,id:'other'},CURRENT),undefined);
+    assert.equal(readWeighingDraft({...clerk,online:true},CURRENT),undefined);
+    assert.equal(readWeighingDraft({...manager,id:clerk.id},CURRENT),undefined);
+    assert.equal(readWeighingDraft(clerk,OLD),undefined);
+    writeWeighingDraft(clerk,OLD,{source:'Yesterday',weights:{}});
+    writeWeighingDraft(clerk,CURRENT,null);
+    assert.equal(readWeighingDraft(clerk,CURRENT),undefined);
+    assert.equal(readWeighingDraft(clerk,OLD)?.draft.source,'Yesterday');
+    localStorage.setItem=()=>{throw Error('Storage full')};
+    assert.equal(writeWeighingDraft(clerk,CURRENT,draft),false);
+    assert.deepEqual(readWeighingDraft(clerk,CURRENT),{draft,temporary:true});
+    writeWeighingDraft(clerk,CURRENT,null);
+  } finally {
+    Reflect.deleteProperty(globalThis,'window');
+  }
+});
 const action = (state: EstateState, type: string, payload: Record<string, unknown>, actor = clerk, now = NOW) => applyAction(state, { type, payload }, actor, now);
 const food = (changes: Partial<FoodEntry> = {}): FoodEntry => ({ id: 'old-food', item: 'beans', kind: 'restock', date: OLD, quantityKg: 20, source: 'Stores page 3', status: 'pending', version: 'food-v1', recordedAt: '2026-12-07T09:00:00Z', recordedBy: clerk.id, recordedByName: clerk.name, ...changes });
 const expense = (changes: Partial<Expense> = {}): Expense => ({ id: 'old-expense', date: OLD, crop: 'shared', category: 'other', asset: '', supplier: 'Supplier', description: 'Original-week supplies', amount: 7000, paid: 0, reference: 'Voucher E1', recordedBy: clerk.id, recordedByName: clerk.name, version: 'expense-v1', ...changes });

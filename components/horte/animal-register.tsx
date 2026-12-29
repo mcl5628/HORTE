@@ -2,13 +2,15 @@
 
 import { useState, type FormEvent } from 'react';
 import { Plus } from 'lucide-react';
-import { animalLabel, animalRegister, birdStages, cattleStages, eggIntervals, fixedSex, productive, sessionNames, stages, unassigned,
+import { saleReference } from '@/lib/sales-receipt';
+import { reversalFor } from '@/lib/livestock-ledger';
+import { ageWarning, animalLabel, animalRegister, birdStages, cattleStages, eggIntervals, fixedSex, productive, sessionNames, stages, unassigned,
   type Animal, type Species, type Stage, type Session, type EggInterval } from '@/lib/animals';
 import { approvedValue, dayTotal, sessionIndex } from '@/lib/animal-production';
 import { movements, type LivestockEntry } from '@/lib/livestock';
 import { EGGS_PER_TRAY, eggLabel, eggStockThrough } from '@/lib/eggs';
 import type { EggSelection } from './egg-collection';
-import { number, prettyDate, todayKampala } from '@/lib/format';
+import { money, number, prettyDate, todayKampala } from '@/lib/format';
 import type { PageProps } from '@/lib/types';
 import { Badge, Button, Empty, Field, Help, Input, Modal, Panel, Select, Stat, Submit } from './ui';
 
@@ -40,17 +42,19 @@ function AnimalForm({ edit, close, props }: { edit: Edit; close: () => void; pro
   const [date, setDate] = useState(edit.date || today);
   const existing = unassigned(state.livestockEntries || [],species,date);
   const split = change && !cattle && Number(qty) < animal!.count;
-  const required = change || kind === 'health' || (kind === 'production' && value !== '' && Number(value) === 0);
+  const exempt = kind === 'production' && animal?.count === 0;
+  const warning = change && stage && animal && ageWarning(animal.stage,stage);
+  const required = exempt || change || kind === 'health' || (kind === 'production' && value !== '' && Number(value) === 0);
   const title = register ? cattle ? 'Register cattle' : 'Register poultry batch' :
     kind === 'production' ? sessionNames[session!] + ' milk' : movements[kind];
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (kind === 'production' && value === '') return;
+    if (kind === 'production' && !exempt && value === '') return;
     const fields = Object.fromEntries(new FormData(event.currentTarget));
     if (await dispatch('livestock.record', { ...fields, date, kind, animalId: animal?.id,
       ...(register && { product: species, count: Number(qty) }),
       ...(change && !cattle && { count: Number(qty) }),
-      ...(kind === 'production' && { product: 'milk', session, quantity: Number(value) }) })) close();
+      ...(kind === 'production' && { product: 'milk', session, notApplicable: exempt, quantity: Number(value) }) })) close();
   }
   return <Modal open onClose={close} title={title} description={animal ? animalLabel(animal) + ' · ' + stages[animal.stage] : 'The manager reviews each registration before it appears in the active register.'}>
     <form className="stack" onSubmit={submit}>
@@ -83,7 +87,9 @@ function AnimalForm({ edit, close, props }: { edit: Edit; close: () => void; pro
           <Field label={cattle ? 'Date of birth' : 'Hatch date'}><Input type="date" name="born" max={date}/></Field>
           <Field label="Estimated age if date unknown"><Input name="age" maxLength={100} placeholder="e.g. 6 months"/></Field>
         </>}
-        {kind === 'production' && <Field label="Milk (litres)">
+        {warning && <Help>{warning}</Help>}
+        {exempt && <Help>Evening milking was not applicable after departure. Explain why. The morning yield will be the daily total after manager approval.</Help>}
+        {kind === 'production' && !exempt && <Field label="Milk (litres)">
           <Input name="quantity" type="number" min={0} step={0.001} required value={value} onChange={e => setValue(e.target.value)}/>
         </Field>}
         <Field className="full" label={register ? 'Description' : required ? 'Explanation *' : 'Notes'}>
@@ -96,7 +102,7 @@ function AnimalForm({ edit, close, props }: { edit: Edit; close: () => void; pro
   </Modal>;
 }
 
-export function AnimalRegister({ props, species, analyse }: { props: Props; species: Species; analyse: (id: string) => void }) {
+export function AnimalRegister({ props, species, analyse, invoice }: { props: Props; species: Species; analyse: (id: string) => void; invoice: (id: string) => void }) {
   const [edit, setEdit] = useState<Edit | null>(null);
   const [selected, setSelected] = useState('');
   const [query,setQuery] = useState('');
@@ -142,7 +148,11 @@ export function AnimalRegister({ props, species, analyse }: { props: Props; spec
         {entries.filter(e => e.status === 'approved' && (e.id === profile.id || e.animalId === profile.id))
           .sort((a,b) => b.date.localeCompare(a.date) || b.recordedAt.localeCompare(a.recordedAt))
           .map(e => <div key={e.id}><strong>{prettyDate(e.date)} · {movements[e.kind]}</strong>
-            <AnimalDetails entry={e}/>{e.quantity != null && !e.profile && <div>{e.product === 'eggs' ? eggLabel(e.quantity) : number(e.quantity,3) + ' ' + (e.product === 'milk' ? 'L' : e.product)}</div>}
+            <AnimalDetails entry={e}/>
+            {e.kind === 'sale' && <div>{e.buyer} · {money(e.total!)} · {reversalFor(entries,e.id)?.status === 'approved'
+              ? <span>{saleReference(e)} · Reversed · {reversalFor(entries,e.id)?.note}</span>
+              : <Button variant="secondary" onClick={() => invoice(saleReference(e))}>{saleReference(e)}</Button>}</div>}
+            {e.departureId ? <div>{reversalFor(entries,e.departureId)?.status === 'approved' ? 'Exemption voided' : 'Not applicable after departure'}</div> : e.quantity != null && !e.profile && <div>{e.product === 'eggs' ? eggLabel(e.quantity) : number(e.quantity,3) + ' ' + (e.product === 'milk' ? 'L' : e.product)}</div>}
             <p>{e.note}</p></div>)}
       </div>
     </Modal>}
@@ -163,7 +173,7 @@ export function ProductionBook({ props, recordEggs }: { props: Props; recordEggs
     <div className="heading-actions"><Field label="Production date"><Input type="date" max={today} required value={date}
       onChange={e => { if (e.target.value && e.target.value <= today) setDate(e.target.value); }}/></Field>
       {clerk && <Button onClick={() => recordEggs({ date })}><Plus size={16}/>Record eggs</Button>}
-      <Help>{clerk ? 'Daily milk totals require both approved sessions. Record a reason for a zero yield.' :
+      <Help>{clerk ? 'Explain any zero yield. After a cow leaves, mark evening milking as not applicable once the morning reading is approved.' :
         'The clerk records daily egg collections and milk yields. The manager reviews them on Overview.'}</Help>
     </div>
     {(['cattle','birds'] as const).map(species => {
@@ -191,12 +201,12 @@ export function ProductionBook({ props, recordEggs }: { props: Props; recordEggs
                 {!milk && row.daily ? <td colSpan={3}>Daily record · {display(row.daily.quantity!)}
                   {row.daily.status === 'pending' && <small>Awaiting manager</small>}</td> : sessions.map(s => {
                   const e = row[s];
-                  return <td key={s}>{e ? <><strong>{display(e.quantity!)}</strong>
+                  return <td key={s}>{e ? <><strong>{e.departureId ? 'Not applicable' : display(e.quantity!)}</strong>
                     {e.status === 'pending' && <small>Awaiting manager</small>}</> :
-                    clerk && a.count ? <Button variant="secondary" onClick={() => milk
+                    clerk && (a.count || (milk && s === 'evening' && row.morning?.status === 'approved')) ? <Button variant="secondary" onClick={() => milk
                       ? setEdit({ kind:'production', date, species, session:s, animal:a })
                       : recordEggs({ date, batchId: a.id, interval: s })}>
-                      Record {sessionNames[s].toLowerCase()}</Button> : milk ? 'Missing' : '—'}</td>;
+                      {a.count ? 'Record ' + sessionNames[s].toLowerCase() : 'Mark not applicable'}</Button> : milk ? 'Missing' : '—'}</td>;
                 })}
                 <td>{total == null ? (milk ? 'Incomplete' : '—') : display(total)}</td></tr>;
             })}</tbody>

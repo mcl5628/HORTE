@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { AlertTriangle, Bird, ClipboardCheck, Download, PackagePlus, Plus, Sprout, Warehouse, Wheat } from 'lucide-react';
-import { feedBalances, feedGroups, feedHistoryLabels, feedingSessions, feedTitle, type FeedEntry, type FeedGroup } from '@/lib/feed';
+import { feedBalances, feedGroups, feedRegisterCsv, feedingSessions, feedTitle, type FeedEntry, type FeedGroup } from '@/lib/feed';
 import { exportCSV, money, number, prettyDate, todayKampala } from '@/lib/format';
 import type { PageProps } from '@/lib/types';
 import { TeaInputsPage } from './tea-inputs';
@@ -14,16 +14,6 @@ const labels = { pending: 'Awaiting approval', returned: 'Needs correction', app
 const tones = { pending: 'blue', returned: 'amber', approved: 'green', cancelled: 'neutral' } as const;
 const kg = (n: number) => number(n, 3) + ' kg';
 const openEntry = (e: FeedEntry) => e.status === 'pending' || e.status === 'returned';
-
-function download(entries: FeedEntry[]) {
-  exportCSV('animal-feed-register.csv', [
-    ['Stock date', 'Status', 'Kind', 'Feeding session', 'Supplier', 'Reference', 'Group', 'Product', 'Unit', 'Quantity', 'Kg per bag', 'Total kg', 'Approved change kg',
-      'UGX per unit', 'Line cost UGX', 'Expiry', 'Reorder kg', 'Recorded by', 'Reviewed by', 'Review note', 'Expense ID'],
-    ...entries.flatMap(e => e.lines.map(l => [e.date, e.status, e.kind, e.session, e.supplier, e.reference, feedHistoryLabels[l.group], l.product,
-      l.unit, l.quantity, l.kgPerBag, l.kg, e.status === 'approved' && l.group !== 'ingredient' ? (e.kind === 'feeding' ? -l.kg : l.kg) : 0,
-      l.price, l.amount, l.expiry, l.reorderKg, e.recordedByName, e.reviewedByName, e.reviewNote, e.expenseId])),
-  ]);
-}
 
 export function StorePage(props: PageProps) {
   const [feeds, setFeeds] = useState(!!props.recordId?.startsWith('feed_'));
@@ -129,7 +119,7 @@ function FeedStore(props: PageProps) {
           <option value="">All records</option>
           {Object.entries(labels).map(([key, value]) => <option key={key} value={key}>{value}</option>)}
         </Select>
-        <Button variant="secondary" disabled={!history.length} onClick={() => download(history)}><Download size={16}/>Export CSV</Button>
+        <Button variant="secondary" disabled={!history.length} onClick={() => exportCSV('animal-feed-register.csv', feedRegisterCsv(history, state.expenses))}><Download size={16}/>Export CSV</Button>
       </div>
       {!history.length ? <Empty title="No records to show" description="Opening stock, deliveries and their approval status appear here."/> :
         <div className="feed-history">{history.map(e => <div key={e.id}>

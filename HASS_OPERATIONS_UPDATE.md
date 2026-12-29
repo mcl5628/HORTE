@@ -28,7 +28,9 @@ If your current project is much older than the Expenses-fixed edition, use the f
 - **Director:** Can view all Hass entries and approved results but cannot edit or approve the activity.
 - **Supervisor:** Continues using source books; no Hass operations edit or approval access is granted.
 
-Every change creates an auditable before/after record, and each entry carries a version so that stale approvals and edits are rejected. Older pending/returned entries remain in **Previous-week drafts** with their original dates. The manager receives current-week approval alerts and the clerk receives returned-entry alerts.
+Use a separate source-book line for each distinct application or harvest. HORTE checks for repeated entries when the clerk saves and when the manager approves. Separate product lots and harvest grades can share a reference. If an old pending entry duplicates an approved one, cancel the pending copy with a reason.
+
+Every change creates an auditable before/after record, and each entry carries a version so that stale approvals and edits are rejected. Older pending and returned entries remain in **Previous-week drafts**. Correct an earlier date within its original week. The manager receives current-week approval alerts and the clerk receives returned-entry alerts.
 
 ## Farm inputs
 
@@ -42,9 +44,9 @@ Record the date, Hass block, crop description, harvested kilograms, source refer
 
 ## Reports, export and accounting boundaries
 
-Select a date range to show **approved-only harvested kilograms, inputs, crate/fruit counts and harvest totals by block**. Pending, returned and cancelled records remain visible in the searchable ledger but do not enter approved report totals. **Export approved CSV** downloads dated inputs and harvests with reference information.
+Select a date range to show **approved-only harvested kilograms, inputs, crate/fruit counts and harvest totals by block**. Pending, returned and cancelled records remain visible in the searchable ledger but do not enter approved report totals. Block totals combine differences in capitalisation and spacing. After editing the dates, choose **Generate report** to enable **Export approved CSV**. The CSV includes the record ID, harvest batch ID, product lot, application method and variety. Search the ledger by batch ID, product lot or book reference.
 
-The Hass operations ledger **does not automatically post an expense, product sale, revenue, payroll entry or inventory deduction**. Use **Expenses** for financial purchases and **Production & Sales** for actual sales. This prevents duplicate accounting.
+Manager approval deducts a linked input from the shared Store. Pending, returned and cancelled applications leave stock unchanged. Recording a harvest does not create a sale, expense, revenue or payroll entry. Use **Expenses** for financial purchases and **Production & Sales** for actual sales. This prevents duplicate accounting.
 
 ## Technical notes and verification
 

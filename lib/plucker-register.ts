@@ -36,7 +36,8 @@ export function pluckerDayEditable(state: EstateState, person: Person, date: str
 export function misplacedPluckers(state: EstateState, now = new Date()): {person: Person; firstWork: string}[] {
   const clock = casualClock(now), week = mondayOf(clock.today);
   if (clock.day === 0 || !pluckerRecruitmentOpen(state, week, now) || state.payments.some(p => p.weekStart === week)) return [];
-  const candidates = new Map(state.people.filter(p => isWeeklyPlucker(p) && p.active && p.recruitmentWeek! > week && p.recruitedOn === p.recruitmentWeek).map(p => [p.id, p]));
+  const nextWeek = addDays(week, 7);
+  const candidates = new Map(state.people.filter(p => isWeeklyPlucker(p) && p.active && p.recruitmentWeek === nextWeek && p.recruitedOn === nextWeek).map(p => [p.id, p]));
   if (!candidates.size) return [];
   const result = new Map<string, {person: Person; firstWork: string}>();
   for (const event of state.audit) {
@@ -44,17 +45,27 @@ export function misplacedPluckers(state: EstateState, now = new Date()): {person
     const instant = new Date(event.at);
     if (!Number.isFinite(instant.valueOf())) continue;
     const original = casualClock(instant);
-    if (!weekDates(week).includes(original.today) || instant > now || (state.dailyPluckingReports || []).some(r => r.date >= original.today && r.date <= clock.today)) continue;
+    if (!weekDates(week).includes(original.today) || closure(state, original.today) || instant > now ||
+        (state.dailyPluckingReports || []).some(r => r.date >= original.today && r.date <= clock.today)) continue;
     try {
       const detail = JSON.parse(event.detail);
-      if (!Array.isArray(detail.after)) continue;
+      // Calendar-aware recruitment records the chosen start explicitly. A later
+      // change to the schedule must never turn that choice into a legacy error.
+      if (detail.before != null || !Array.isArray(detail.after) || detail.context?.recruitedOn !== undefined ||
+          (detail.context?.recruitmentDate && detail.context.recruitmentDate !== original.today) ||
+          (detail.context?.weekStart && detail.context.weekStart !== nextWeek)) continue;
+      if (state.audit.some(change => change.action === 'calendar.save' && new Date(change.at) >= instant &&
+          JSON.parse(change.detail)?.context?.weekStart === week)) continue;
       for (const record of detail.after) {
         const p = candidates.get(record?.id);
         if (!p || record.recruitmentWeek !== p.recruitmentWeek || record.recruitedOn !== p.recruitedOn || record.workerNo !== p.workerNo || record.name !== p.name || record.team !== p.team) continue;
         if (state.weighings.some(w => w.workerId === p.id) || state.attendance.some(a => a.personId === p.id) || state.payments.some(pay => pay.workerId === p.id)) continue;
+        if (state.morningPluckerMarks?.some(mark => mark.personId === p.id) ||
+            state.morningPluckerReports?.some(report => report.rows.some(row => row.workerId === p.id)) ||
+            state.dailyPluckingReports?.some(report => report.rows.some(row => row.workerId === p.id))) continue;
         if (state.weeks.some(w => w.weekStart === p.recruitmentWeek && (w.final || w.finalHistory.length || w.forecasts.length))) continue;
         if (state.weeks.some(w => w.final?.rows.some(r => r.workerId === p.id) || w.finalHistory.some(f => f.rows.some(r => r.workerId === p.id)))) continue;
-        result.set(p.id, {person:p, firstWork:nextWorkDate(state, original.today)});
+        result.set(p.id, {person:p, firstWork:original.today});
       }
     } catch { /* malformed or old audit data cannot authorize a correction */ }
   }

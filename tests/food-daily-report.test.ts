@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyAction, emptyState } from '../lib/domain';
-import { foodBalances } from '../lib/food';
+import { foodBalances, foodReport } from '../lib/food';
+import { farmReport } from '../lib/farm-report';
 import { foodStockAlerts } from '../lib/food-stock';
 import { buildAttention } from '../lib/attention';
+import { buildAnalytics } from '../lib/analytics';
+import { summaryCsv } from '../lib/analytics-csv';
 import { previousWeekDrafts } from '../lib/drafts';
 import type { Actor, EstateState, FoodEntry, FoodItem } from '../lib/types';
 
@@ -27,15 +30,39 @@ function base(): EstateState {
 const act=(s:EstateState,type:string,payload:Record<string,unknown>,actor:Actor=clerk)=>applyAction(s,{type,payload},actor,TIME);
 const submit=(s:EstateState,input:Record<string,unknown>=INPUT)=>act(s,'foodReport.submit',input);
 
-// 2 people => 0.5 kg posho, 0.4 beans, 0.5 salt.
-const two={beans:.4,posho:.5,salt:.5};
+// 2 people => 0.5 kg posho, 0 beans, 0.5 salt.
+const two={beans:0,posho:.5,salt:.5};
+
+test('farm report counts each daily food review once within its date range', () => {
+  const first = submit(base(), {...INPUT, issuedKg:two});
+  const report = first.foodDailyReports![0];
+  const target = {id:report.id, expectedVersion:report.version};
+  const count = (state: EstateState, to = DAY) => {
+    const result = farmReport(state, manager, WEEK, to, TIME);
+    assert.equal(result.scope, 'estate');
+    return result.pending.food;
+  };
+  assert.equal(count(first, WEEK), 0);
+  assert.equal(count(first), 1);
+  assert.equal(count(act(first,'foodReport.return',{...target,reason:'Check amounts'},manager)), 1);
+  assert.equal(count(act(first,'foodReport.approve',target,manager)), 0);
+});
 
 test('daily food report consolidates all foods, stays pending, and approval posts exactly three approved movements',()=>{
-  const first=submit(base(),{...INPUT,issuedKg:two});const report=first.foodDailyReports![0];
+  const first=submit(base(),{...INPUT,issuedKg:{...two,beans:.4},adjustmentReason:'Issued a partial quantity of beans.'});const report=first.foodDailyReports![0];
   assert.equal(report.status,'pending');assert.equal(report.totalPeople,2);assert.deepEqual(report.recommendedKg,two);
   assert.equal(first.foodEntries!.length,3,'pending reports never change stock');
+  const pending = buildAnalytics(first,WEEK,DAY,TIME);
+  assert.equal(pending.pending.foods,1);
+  assert.equal(summaryCsv(pending).find(row=>row[0]==='Pending food records')?.[1],1);
+  assert.equal(buildAnalytics(first,WEEK,WEEK,TIME).pending.foods,0);
+  const returned=act(first,'foodReport.return',{id:report.id,expectedVersion:report.version,reason:'Check amounts'},manager);
+  assert.equal(buildAnalytics(returned,WEEK,DAY,TIME).pending.foods,1);
   const next=act(first,'foodReport.approve',{id:report.id,expectedVersion:report.version},manager);
   assert.equal(next.foodDailyReports![0].status,'approved');
+  const approved = buildAnalytics(next,WEEK,DAY,TIME);
+  assert.equal(approved.pending.foods,0);
+  assert.equal(approved.foods.usedKg,1.4);
   assert.equal(next.foodEntries!.length,6);assert.deepEqual(next.foodEntries!.filter(e=>e.reportId===report.id).map(e=>e.item).sort(),['beans','posho','salt']);
   assert.deepEqual(Object.fromEntries(foodBalances(next,DAY).map(b=>[b.item,b.balanceKg])),{beans:9.6,posho:9.5,salt:9.5});
   assert.equal(first.foodEntries!.length,3,'original state is never changed');
@@ -90,16 +117,16 @@ test('manager return and clerk resubmission retains date, requires latest versio
 
 test('insufficient stock denies the whole 3-food approval with no partial deduction',()=>{
   const s=base();s.foodEntries!.find(e=>e.item==='salt')!.quantityKg=.25;
-  const pending=submit(s,{...INPUT,issuedKg:two}),report=pending.foodDailyReports![0];
+  const pending=submit(s,{...INPUT,issuedKg:{...two,beans:.4},adjustmentReason:'Small meal for the kitchen.'}),report=pending.foodDailyReports![0];
   assert.throws(()=>act(pending,'foodReport.approve',{id:report.id,expectedVersion:report.version},manager),/Salt usage exceeds/);
   assert.equal(pending.foodEntries!.length,3);assert.equal(pending.foodDailyReports![0].status,'pending');
 });
 
 test('zero final leaf report uses staff-only headcount without affecting locked reports',()=>{
   const s=base();s.dailyPluckingReports!.push({id:'leaf',date:DAY,weekStart:WEEK,deliveryId:'del',totalKg:0,rows:[],source:'kg book',createdAt:TIME.toISOString(),createdBy:'c',createdByName:'Clerk'});
-  const planned=submit(s,{...INPUT,issuedKg:{beans:.2,posho:.25,salt:.5}});
+  const planned=submit(s,{...INPUT,issuedKg:{beans:0,posho:.25,salt:.5}});
   assert.equal(planned.foodDailyReports![0].pluckersPresent,0);assert.equal(planned.foodDailyReports![0].staffPresent,1);
-  assert.deepEqual(planned.foodDailyReports![0].recommendedKg,{posho:.25,beans:.2,salt:.5});
+  assert.deepEqual(planned.foodDailyReports![0].recommendedKg,{posho:.25,beans:0,salt:.5});
 });
 
 test('previous week pending consolidated report stays in older drafts',()=>{
@@ -107,6 +134,70 @@ test('previous week pending consolidated report stays in older drafts',()=>{
   const drafts=previousWeekDrafts(s,clerk,new Date('2026-12-22T08:00:00+03:00'));
   assert.ok(drafts.some(d=>d.id===`food-report:${s.foodDailyReports![0].id}`));
   assert.equal(s.foodDailyReports![0].status,'pending');
+});
+
+test('positive issues only, rounding, pending and returned counts follow the same report',()=>{
+  const pending=submit(base(),{...INPUT,roundPosho:true,issuedKg:{...two,posho:1}});
+  const report=pending.foodDailyReports![0], target={id:report.id,expectedVersion:report.version};
+  assert.equal(report.roundPosho,true);
+  assert.deepEqual(report.recommendedKg,{beans:0,posho:1,salt:.5});
+  assert.equal(foodReport(pending,WEEK,DAY).pendingCount,1);
+  assert.equal(foodReport(pending,WEEK,WEEK).pendingCount,0);
+  assert.equal(foodReport(pending,WEEK,DAY).rows.find(row=>row.item==='posho')!.pendingCount,1);
+  const posho=foodBalances(pending,DAY).find(row=>row.item==='posho')!;
+  assert.equal(posho.pendingUsageKg,1);assert.equal(posho.balanceKg,10);
+  assert.equal(foodBalances(pending,DAY,'2026-12-16').find(row=>row.item==='posho')!.pendingCount,0);
+  const returned=act(pending,'foodReport.return',{...target,reason:'Check the issue'},manager);
+  assert.equal(foodReport(returned,DAY,DAY).returnedCount,1);
+  assert.equal(foodBalances(returned,DAY).find(row=>row.item==='salt')!.returnedCount,1);
+  const approved=act(pending,'foodReport.approve',target,manager);
+  assert.equal(approved.foodDailyReports![0].issuedEntryIds!.length,2);
+  assert.equal(foodReport(approved,WEEK,DAY).pendingCount,0);
+  assert.equal(foodReport(approved,WEEK,DAY).totalUsageKg,1.5);
+  assert.throws(()=>submit(base(),{...INPUT,roundPosho:'yes',issuedKg:two}),/rounding/);
+  assert.throws(()=>submit(base(),{...INPUT,roundPosho:true,issuedKg:two}),/Explanation/);
+});
+
+test('bean rounding is validated, saved for review and posted only on approval',()=>{
+  const s=base();
+  for(const id of ['extra1','extra2','extra3']) {
+    s.people.push({...s.people[0],id,workerNo:id});
+    s.attendance.push({...s.attendance[0],id,personId:id});
+  }
+  const input={...INPUT,issuedKg:{beans:1,posho:1.25,salt:.5}};
+  assert.throws(()=>submit(s,{...input,roundBeans:'false'}),/rounding/);
+  assert.throws(()=>submit(s,input),/Explanation/);
+  const pending=submit(s,{...input,roundBeans:true});
+  const row=pending.foodDailyReports![0];
+  assert.equal(row.roundBeans,true);
+  assert.equal(row.roundPosho,false);
+  assert.deepEqual(row.recommendedKg,input.issuedKg);
+  assert.equal(foodBalances(pending,DAY).find(r=>r.item==='beans')!.balanceKg,10);
+  const approved=act(pending,'foodReport.approve',{id:row.id,expectedVersion:row.version},manager);
+  assert.equal(foodBalances(approved,DAY).find(r=>r.item==='beans')!.balanceKg,9);
+  assert.equal(approved.foodDailyReports![0].roundBeans,true);
+});
+
+test('Sunday reports cannot be submitted or approved, even when an old pending report exists',()=>{
+  const date='2026-12-13';
+  assert.throws(()=>submit(base(),{...INPUT,date,issuedKg:two}),/Sunday/);
+  const s=submit(base(),{...INPUT,issuedKg:two}), row=s.foodDailyReports![0];
+  row.date=date;
+  assert.throws(()=>act(s,'foodReport.approve',{id:row.id,expectedVersion:row.version},manager),/Sunday/);
+});
+
+test('an explained zero issue preserves the report without posting stock',()=>{
+  const s=submit(base(),{...INPUT,issuedKg:{beans:0,posho:0,salt:0},adjustmentReason:'Kitchen issued nothing today.'});
+  const row=s.foodDailyReports![0];
+  const next=act(s,'foodReport.approve',{id:row.id,expectedVersion:row.version},manager);
+  assert.deepEqual(next.foodDailyReports![0].issuedEntryIds,[]);
+  assert.deepEqual(next.foodEntries,s.foodEntries);
+});
+
+test('seven-day stock shortfall stays exact to the gram',()=>{
+  const s=base();
+  s.foodEntries!.find(row=>row.item==='posho')!.quantityKg=1.493;
+  assert.equal(foodStockAlerts(s,DAY).find(row=>row.item==='posho')!.restockToSevenDaysKg,2.007);
 });
 
 test('stock alerts use 3 feeding days, skip unapproved restocks, clear after approved restocks',()=>{

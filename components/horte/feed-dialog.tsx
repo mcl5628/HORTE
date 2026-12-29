@@ -3,17 +3,17 @@
 import { useState, type FormEvent } from 'react';
 import { Plus } from 'lucide-react';
 import { calculateAmount } from '@/lib/domain';
-import { feedBalances, feedGroups, feedHistoryLabels, feedKey, feedProducts, feedingSessions, feedTitle, type FeedGroup, type FeedLine } from '@/lib/feed';
-import { money, number, prettyDate, todayKampala } from '@/lib/format';
+import { duplicateFeedLine, feedBalances, feedGroups, feedHistoryLabels, feedKey, feedProducts, feedingSessions, feedTitle, type FeedGroup, type FeedLine } from '@/lib/feed';
+import { addDays, mondayOf, money, number, prettyDate, todayKampala } from '@/lib/format';
 import type { PageProps } from '@/lib/types';
 import type { FeedSelection } from './store';
-import { Button, Field, Help, Input, Modal, Select, Submit } from './ui';
+import { Button, Field, Help, Input, Modal, Select } from './ui';
 
 function draft(l?: FeedLine) {
   return {
     group: l?.group ?? 'poultry' as FeedGroup, product: l?.product ?? '', custom: false,
     unit: l?.unit ?? 'bag', kgPerBag: String(l?.kgPerBag ?? ''), quantity: String(l?.quantity ?? ''),
-    expiry: l?.expiry ?? '', price: String(l?.price || ''), reorderKg: String(l?.reorderKg ?? ''),
+    lot: l?.lot ?? '', expiry: l?.expiry ?? '', price: String(l?.price || ''), reorderKg: String(l?.reorderKg ?? ''),
   };
 }
 
@@ -21,7 +21,7 @@ function lineData(line: ReturnType<typeof draft>) {
   return {
     group: line.group, product: line.product.trim(), unit: line.unit, quantity: Number(line.quantity),
     kgPerBag: line.unit === 'bag' ? Number(line.kgPerBag) : undefined,
-    price: Number(line.price), expiry: line.expiry || undefined,
+    lot: line.lot.trim() || undefined, price: Number(line.price), expiry: line.expiry || undefined,
     reorderKg: line.reorderKg === '' ? undefined : Number(line.reorderKg),
   };
 }
@@ -40,6 +40,7 @@ export function FeedDialog({ selection, feedingDay, close, actor, state, dispatc
   const kind = typeof selection === 'string' ? selection : selection.kind;
   const purchase = kind === 'purchase', feeding = kind === 'feeding';
   const today = actor.today ?? todayKampala();
+  const sourceWeek = entry && entry.date < mondayOf(today) ? mondayOf(entry.date) : undefined;
   const edit = actor.roles.includes('clerk') && (!entry || entry.status === 'pending' || entry.status === 'returned');
   const review = actor.roles.includes('manager') && entry?.status === 'pending';
   const archived = entry?.lines.some(line => line.group === 'ingredient');
@@ -58,6 +59,7 @@ export function FeedDialog({ selection, feedingDay, close, actor, state, dispatc
   const update = (index: number, change: Partial<ReturnType<typeof draft>>) =>
     setLines(lines.map((line, i) => i === index ? { ...line, ...change } : line));
   const total = lines.reduce((sum, line) => sum + preview(line).cost, 0);
+  const duplicate = duplicateFeedLine(kind, lines.map(lineData));
   const title = feeding ? edit ? 'Record feeding' : 'Feeding record' : purchase ? edit ? 'Receive feed' : 'Feed purchase' : 'Opening stock';
   const description = feeding ? 'Enter the total kilograms fed per product for this session. Manager approval deducts stock, using the earliest expiry first.' :
     purchase ? 'One invoice per delivery. Approval adds the stock and one unpaid supplier expense.' :
@@ -65,7 +67,7 @@ export function FeedDialog({ selection, feedingDay, close, actor, state, dispatc
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || (!decline && duplicate)) return;
     const ok = decline ? await dispatch(review ? 'feed.return' : 'feed.cancel', { ...target, reason })
       : await dispatch('feed.save', { ...target, kind, date, supplier, reference, session: feeding ? session : undefined,
         lines: lines.map(line => feeding ? { group: line.group, product: line.product, unit: 'kg', quantity: Number(line.quantity) } : lineData(line)) });
@@ -90,7 +92,11 @@ export function FeedDialog({ selection, feedingDay, close, actor, state, dispatc
         </div>
       </form> : edit && !archived ? <form onSubmit={submit}>
         <div className="form-grid">
-          <Field label={feeding ? 'Feeding date' : 'Stock date'}><Input required type="date" max={today} value={date} onChange={e => setDate(e.target.value)}/></Field>
+          <Field label={feeding ? 'Feeding date' : 'Stock date'}
+            hint={sourceWeek ? 'Keep this correction in the week of ' + prettyDate(sourceWeek) + '.' : undefined}>
+            <Input required type="date" min={sourceWeek} max={sourceWeek ? addDays(sourceWeek, 6) : today}
+              value={date} onChange={e => setDate(e.target.value)}/>
+          </Field>
           {feeding && <Field label="Session">
             <Select required value={session} onChange={e => setSession(e.target.value)}>
               <option value="">Choose a session</option>
@@ -169,6 +175,7 @@ export function FeedDialog({ selection, feedingDay, close, actor, state, dispatc
               {purchase && <Field label={bag ? 'Price per bag (UGX)' : 'Price per kg (UGX)'}><Input required type="number" step="1" min="1" value={line.price} onChange={e => update(i, { price: e.target.value })}/></Field>}
               <Field label="Expiry date (optional)"><Input type="date" min={date} value={line.expiry} onChange={e => update(i, { expiry: e.target.value })}/></Field>
               <Field label="Reorder at (kg, optional)"><Input type="number" min="0" step="0.001" placeholder="Keep current level" value={line.reorderKg} onChange={e => update(i, { reorderKg: e.target.value })}/></Field>
+              <Field label="Lot number (optional)"><Input maxLength={100} value={line.lot} onChange={e => update(i, { lot: e.target.value })}/></Field>
             </div>
             <div className="feed-subtotal">
               <strong>{number(values.kg, 3)} kg{purchase && ' · ' + money(values.cost)}</strong>
@@ -180,9 +187,10 @@ export function FeedDialog({ selection, feedingDay, close, actor, state, dispatc
           <Button type="button" variant="secondary" disabled={lines.length >= 100 || (feeding && lines.length >= stock.filter(s => s.availableKg > 0).length)} onClick={() => setLines([...lines, draft()])}><Plus size={16}/>Add item</Button>
           {purchase && <strong>Total {money(total)}</strong>}
         </div>
+        {duplicate && <Help tone="warning">{duplicate}</Help>}
         <div className="form-actions">
           {entry && <Button type="button" variant="ghost" disabled={busy} onClick={() => setDecline(true)}>Cancel record</Button>}
-          <Submit busy={busy}>{entry ? 'Resubmit for approval' : 'Submit for approval'}</Submit>
+          <Button type="submit" disabled={busy || !!duplicate}>{busy ? 'Saving…' : entry ? 'Resubmit for approval' : 'Submit for approval'}</Button>
         </div>
       </form> : entry && <>
         <strong>{[feedTitle(entry), entry.reference, prettyDate(entry.date)].filter(Boolean).join(' · ')}</strong>
@@ -190,15 +198,17 @@ export function FeedDialog({ selection, feedingDay, close, actor, state, dispatc
           <div className="feed-subtotal"><strong>{line.product}</strong><strong>{number(line.kg, 3)} kg</strong></div>
           <div>{feedHistoryLabels[line.group]}{line.unit === 'bag' && ' · ' + line.quantity + ' bags × ' + line.kgPerBag + ' kg'}</div>
           {purchase && <div>{money(line.price)} per {line.unit} · {money(line.amount)}</div>}
+          {line.lot && <div>Lot {line.lot}</div>}
           {feeding ? review && <div>{number(stock.find(s => s.key === feedKey(line))?.availableKg ?? 0, 3)} kg available on this date before approval</div>
             : <div>{line.expiry ? 'Expires ' + prettyDate(line.expiry) : 'No expiry entered'}
               {line.reorderKg != null && ' · Reorder at ' + line.reorderKg + ' kg'}</div>}
         </div>)}
         {purchase && <strong>Invoice total {money(entry.total)}</strong>}
         {edit && archived && <Button variant="secondary" disabled={busy} onClick={() => setDecline(true)}>Cancel record</Button>}
+        {review && duplicate && <Help tone="warning">Return this record for correction. {duplicate}</Help>}
         {review && <div className="form-actions">
           <Button variant="secondary" disabled={busy} onClick={() => setDecline(true)}>Return for correction</Button>
-          {!archived && <Button disabled={busy} onClick={async () => { if (await dispatch('feed.approve', target)) close(); }}>
+          {!archived && <Button disabled={busy || !!duplicate} onClick={async () => { if (await dispatch('feed.approve', target)) close(); }}>
             {feeding ? 'Approve & deduct feed' : purchase ? 'Approve stock & expense' : 'Approve stock'}
           </Button>}
         </div>}

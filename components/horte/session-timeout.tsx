@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type RefObject } from 'react';
 import { Clock3 } from 'lucide-react';
 import { IDLE_MS, IDLE_WARNING_MS } from '@/lib/session-timeout';
 
 export type IdleSession = { id: string; deadline: number };
+export type ActivityControl = { stop: () => number };
 
 export function readIdleSession(response: Response): IdleSession | null {
   const id = response.headers.get('X-Horte-Session');
@@ -18,7 +19,9 @@ export function clearSharedDeadline(id: string) {
   try { localStorage.removeItem(storageKey(id)); } catch { /* Storage may be disabled. */ }
 }
 
-export function SessionTimeout({ session, onExpire }: { session: IdleSession; onExpire: () => void }) {
+export function SessionTimeout({ session, onExpire, control }: {
+  session: IdleSession; onExpire: () => void; control: RefObject<ActivityControl | null>;
+}) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const key = storageKey(session.id);
@@ -33,11 +36,15 @@ export function SessionTimeout({ session, onExpire }: { session: IdleSession; on
       body: JSON.stringify({ action, session: session.id, elapsed: Date.now() - lastInput }),
       ...(action === 'activity' ? { signal, keepalive: document.hidden } : { keepalive: true }),
     });
+    // Manual sign-out must stop both timers before starting its request.
+    // Preserve the confirmed deadline in case the request fails.
     function stop() {
       stopped = true;
       window.clearTimeout(timer);
       window.clearTimeout(pending);
       controller.abort();
+      control.current = null;
+      return deadline;
     }
     function expire(notifyServer: boolean) {
       if (stopped) return;
@@ -121,10 +128,11 @@ export function SessionTimeout({ session, onExpire }: { session: IdleSession; on
     window.addEventListener('focus', check, {signal});
     window.addEventListener('pageshow', check, {signal});
     document.addEventListener('visibilitychange', visibilityChanged, {signal});
+    control.current = { stop };
     publish();
     check();
-    return stop;
-  }, [session, onExpire]);
+    return () => { stop(); };
+  }, [session, onExpire, control]);
 
   if (!seconds) return null;
   return <aside className="idle-warning" aria-label="Session timeout">

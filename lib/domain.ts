@@ -1,5 +1,6 @@
-import { calendarConflict, calendarSchedule, closure, nextWorkDate } from './work-calendar';
-import { mobileWages, receivesTransfer, receivingManagers, requestTransfers, transactionKey, transferReferenceUsed, transferTotals } from './mobile-money';
+import { assertWorkDate, calendarConflict, calendarSchedule, closure } from './work-calendar';
+import { cleanWorkerName, confirmDistinctWorkers, nameCorrectionLocked, recruitmentMatches } from './recruitment';
+import { activeRecipient, mobileWages, receivesTransfer, receivingManagers, requestTransfers, transactionKey, transferReferenceUsed, transferTotals, totalSent, withdrawalAllowance, withdrawalQuote } from './mobile-money';
 import type { MobileTransfer, CalendarDay, WorkCalendar } from './types';
 import { isActiveManager, staffRoleValue } from './staff';
 import { estateRole } from './account-access';
@@ -13,16 +14,19 @@ import { TEAMS, TEAM_LABELS } from './types';
 import { addDays, mondayOf, todayKampala, weekDates } from './format';
 import { morningPluckerRoster, morningPluckerCheckInOpen, morningPluckerReport, morningPluckerMark, PLUCKER_MORNING_CUTOFF } from './morning-pluckers';
 import { isWeeklyPlucker, pluckerNumber, pluckerSequence, pluckerRecruitmentOpen, pluckerFirstWorkDate, pluckerDayEditable, misplacedPluckers } from './plucker-register';
-import { casualClock, casualNumber, DAILY_TEAMS, isDailyTeam, nextCasualSequence, recruitmentOpen, ATTENDANCE_CUTOFF, canMarkCasual } from './casual-register';
+import { casualClock, casualFirstWorkDate, casualNumber, DAILY_TEAMS, isDailyTeam, nextCasualSequence, recruitmentOpen, ATTENDANCE_CUTOFF, canMarkCasual } from './casual-register';
 import { applyFoodAction } from './food';
 import { applyFoodDailyReportAction } from './food-daily-report';
 import { applyCoffeeAction } from './coffee';
 import { EGGS_PER_TRAY } from './eggs';
-import { canReview, checkAvailability, livestockSummary, products, movements, sellingPrice, type LivestockEntry, type LivestockPrice, type Movement, type Product } from './livestock';
+import { reversalFor } from './livestock-ledger';
+import { activeHolderIds, canReview, checkAvailability, custodyIssues, livestockSummary, products, movements, sellingPrice, type LivestockEntry, type LivestockPrice, type Movement, type Product } from './livestock';
 import { applyHassAction } from './hass';
 import { prepareAnimal, checkAnimals, animalRegister, animalLabel } from './animals';
 import { applyTeaInputAction } from './tea-inputs';
 import { checkFeedConflicts, feedGroups, feedInvoiceExists, feedingSessions, type FeedingSession, type FeedEntry, type FeedLine } from './feed';
+import { fundingInvoiceKey, invoiceKey, supplierPayments } from './expense-ledger';
+import { checkHarvestSource, checkProduction, checkSaleStock, checkStockChange } from './crop-stock';
 import { assertPreviousDraftWeek, currentWorkWeek, inWorkWeek } from './work-weeks';
 
 // Quantities and rate amounts are stored with up to three decimal places.
@@ -173,7 +177,8 @@ function feedLine(raw: unknown, kind: FeedEntry['kind'], received: string): Feed
   const expiry = line.expiry == null || line.expiry === '' ? undefined : date(line.expiry, 'Expiry date');
   if (expiry && expiry < received) fail('Expiry cannot precede the stock date.');
   const reorderKg = line.reorderKg == null ? undefined : numeric(line.reorderKg, 'Reorder level');
-  return { group: line.group as FeedLine['group'], product, unit, quantity: qty, kgPerBag, kg, price, amount, expiry, reorderKg };
+  const lot = text(line.lot, 'Feed lot number', false, 100);
+  return { group: line.group as FeedLine['group'], product, unit, quantity: qty, kgPerBag, kg, price, amount, expiry, reorderKg, ...(lot ? { lot } : {}) };
 }
 function put<T extends { id: string }>(items: T[], value: T): void {
   const index = items.findIndex(item => item.id === value.id);
@@ -198,6 +203,8 @@ function mutableWeek(state: EstateState, weekStart: string): PayrollWeek {
   return result;
 }
 
+export const MIN_WAGE_RATE = 1;
+
 export function rateFor(state: EstateState, forTeam: Team, workDate: string): WageRate | null {
   team(forTeam); date(workDate, 'Work date');
   let result: WageRate | null = null;
@@ -208,6 +215,13 @@ export function rateFor(state: EstateState, forTeam: Team, workDate: string): Wa
     if (!result || rate.effectiveFrom > result.effectiveFrom || (rate.effectiveFrom === result.effectiveFrom && rate.createdAt >= result.createdAt)) result = rate;
   }
   return result;
+}
+
+// Keep old rate versions available for history, but do not use an invalid
+// rate to calculate new wages or to reduce a funding request.
+function payableRate(state: EstateState, team: Team, date: string) {
+  const rate = rateFor(state,team,date);
+  return rate && rate.amount >= MIN_WAGE_RATE ? rate.amount : null;
 }
 
 function draftPayroll(state: EstateState, weekStart: string, today = todayKampala()): PayrollRow[] {
@@ -256,9 +270,9 @@ function draftPayroll(state: EstateState, weekStart: string, today = todayKampal
       } else if (attendance?.status === 'present') { qty = 1; status = 'present'; }
       else if (person.recruitmentWeek === weekStart && isDailyTeam(workTeam) && workDate < (person.recruitedOn || weekStart)) { qty = 0; status = 'not_recruited'; }
       else if (person.recruitmentWeek === weekStart && isDailyTeam(workTeam) && workDate <= today) { qty = 0; status = 'no_work'; }
-      const rate = rateFor(state, workTeam, workDate)?.amount ?? null;
-      const amount = qty === null ? null : qty === 0 ? 0 : rate === null ? null : earning(qty, rate);
-      if (qty !== null && qty > 0 && rate === null) status = 'rate_needed';
+      const rate = payableRate(state, workTeam, workDate);
+      const amount = qty === null ? null : qty === 0 ? 0 : rate === null ? null : (earning(qty, rate) || null);
+      if (qty !== null && qty > 0 && amount === null) status = 'rate_needed';
       return { date: workDate, quantity: qty, rate, amount, status, team: workTeam };
     });
     return {
@@ -266,7 +280,7 @@ function draftPayroll(state: EstateState, weekStart: string, today = todayKampal
       unit: workTeam === 'tea_pluckers' ? 'kg' : 'day', daily,
       quantity: quantity(daily.reduce((sum, day) => sum + scaled(day.quantity ?? 0), 0n)),
       gross: sumMoney(daily.map(day => day.amount ?? 0)),
-      missingRates: daily.filter(day => day.quantity !== null && day.quantity > 0 && day.rate === null).length,
+      missingRates: daily.filter(day => day.status === 'rate_needed').length,
       missingDays: daily.filter(day => day.quantity === null).length,
     };
   }).sort((a, b) => TEAMS.indexOf(a.team) - TEAMS.indexOf(b.team) || a.workerNo.localeCompare(b.workerNo, 'en', { numeric: true }) || a.workerId.localeCompare(b.workerId));
@@ -305,7 +319,7 @@ export function canRecordWorkerPayment(actor: Actor) {
   return actor.roles.includes('clerk') && !actor.roles.includes('manager');
 }
 
-function cashTotals(state: EstateState, weekStart: string, through?: string) {
+export function cashTotals(state: EstateState, weekStart: string, through?: string) {
   const movements = state.cash.filter(m => m.weekStart === weekStart && (!through || m.date <= through));
   const received = sumMoney(movements.filter(m => m.type === 'receipt').map(m => m.amount));
   const returned = sumMoney(movements.filter(m => m.type === 'return').map(m => m.amount));
@@ -333,6 +347,20 @@ export function deliveryFieldKg(delivery: Delivery): number {
   return quantity(delivery.allocations.reduce((sum, entry) => sum + scaled(entry.kg), 0n));
 }
 
+// The selected period is the weighing date. A later dispatch still clears that weighing.
+export function unallocatedFieldKg(weighings: readonly Weighing[], deliveries: readonly Delivery[]): number {
+  const remaining = new Map(weighings.map(w => [w.id, scaled(w.kg)]));
+  for (const delivery of deliveries) {
+    for (const { weighingId, kg } of delivery.allocations) {
+      const balance = remaining.get(weighingId);
+      if (balance !== undefined) remaining.set(weighingId, balance - scaled(kg));
+    }
+  }
+  let total = 0n;
+  for (const balance of remaining.values()) if (balance > 0n) total += balance;
+  return quantity(total);
+}
+
 function proportionalShares(total: bigint, weights: bigint[]): bigint[] {
   const denominator = weights.reduce((sum, weight) => sum + weight, 0n);
   if (denominator <= 0n) fail('Factory receipt coverage must be greater than zero.');
@@ -347,6 +375,18 @@ function proportionalShares(total: bigint, weights: bigint[]): bigint[] {
 export function receiptFactoryShares(receipt: FactoryReceipt) {
   const shares = proportionalShares(scaled(receipt.factoryKg), receipt.coverage.map(entry => scaled(entry.fieldKg)));
   return receipt.coverage.map((entry, index) => ({ ...entry, factoryKg: quantity(shares[index]) }));
+}
+
+export function receiptPeriodShare(receipt: FactoryReceipt, deliveryIds: ReadonlySet<string>) {
+  // Allocate the entire measurement before filtering so rounding is identical across periods.
+  const shares = receiptFactoryShares(receipt);
+  const included = shares.filter(share => deliveryIds.has(share.deliveryId));
+  return {
+    included,
+    fieldKg: quantity(included.reduce((total, share) => total + scaled(share.fieldKg), 0n)),
+    factoryKg: quantity(included.reduce((total, share) => total + scaled(share.factoryKg), 0n)),
+    originalFieldKg: quantity(shares.reduce((total, share) => total + scaled(share.fieldKg), 0n)),
+  };
 }
 
 export function getTeaSummary(state: EstateState, month?: string, dispatchDate?: string, weekStart?: string) {
@@ -494,17 +534,29 @@ export function releasedExpenseRequest(state: EstateState, expenseId: string) {
     r.expenses.some(item => item.expense.id === expenseId));
 }
 
-function supplierReferenceUsed(state: EstateState, expenseId: string, key: string) {
-  return state.audit.some(event => {
-    if (event.action !== 'expense.pay') return false;
-    // Existing payments, including those made before this check was added,
-    // keep their reference in the audit context rather than on the invoice.
-    try {
-      const detail = JSON.parse(event.detail);
-      return detail?.after?.id === expenseId && typeof detail.context?.reference === 'string' &&
-        transactionKey(detail.context.reference) === key;
-    } catch { return false; } // Earlier free-text history has no structured reference.
-  });
+// Older data may contain separate IDs for the same supplier invoice. Check
+// only invoices in this operation, without blocking unrelated wages or bills.
+function invoiceConflict(state: EstateState, selected: Expense[]) {
+  if (!selected.length) return;
+  const keys = new Map<string, Expense>();
+  const seen = new Set<string>();
+  for (const e of selected) {
+    const key = fundingInvoiceKey(e);
+    if (seen.has(e.id) || keys.has(key)) return e;
+    seen.add(e.id);
+    keys.set(key, e);
+  }
+  for (const e of state.expenses) {
+    if (!e.approvedAt && !e.paid) continue;
+    const match = keys.get(fundingInvoiceKey(e));
+    if (match && match.id !== e.id) return match;
+  }
+}
+
+function duplicateInvoiceMessage(e: Expense) {
+  if (!invoiceKey(e.supplier, e.reference))
+    return `Possible duplicate supplier invoice for ${e.supplier} on ${e.date}. Check the matching amounts and missing references.`;
+  return `Duplicate supplier invoice for ${e.supplier} (${e.reference}). Check the expense register before proceeding.`;
 }
 
 /** Limit fresh transfers without changing the manager's original document. */
@@ -618,7 +670,7 @@ function requisitionWork(state:EstateState,start:string,cutoff:string,now:Date, 
       const eligible=roster.filter(p=>(p.recruitedOn||start)<=workDate);
       if(!morning&&workDate===today&&minute<ATTENDANCE_CUTOFF&&eligible.length)issues.push(`Attendance for ${workDate} closes at 08:00. Prepare the requisition after check-in closes.`);
       const present=eligible.filter(p=>attend.get(`${p.id}|${workDate}|${workTeam}`)?.status==='present');
-      const rate=rateFor(state,workTeam,workDate)?.amount??null;
+      const rate=payableRate(state,workTeam,workDate);
       if(present.length&&rate===null)issues.push(`Set ${TEAM_LABELS[workTeam]} wage rate for ${workDate}.`);
       if(rate!==null)for(const p of present)lines.push({workerId:p.id,workerNo:p.workerNo,workerName:p.name,team:workTeam,date:workDate,quantity:1,rate,amount:earning(1,rate)});
       const stillOpen = workDate === today && minute < ATTENDANCE_CUTOFF;
@@ -635,9 +687,13 @@ function requisitionWork(state:EstateState,start:string,cutoff:string,now:Date, 
     }
     const report=reports.get(workDate);
     if(eligible.length&&!report)issues.push(`Create the final daily leaf report for ${workDate} before requesting tea wages.`);
-    const rate=rateFor(state,'tea_pluckers',workDate)?.amount??null;
+    const rate=payableRate(state,'tea_pluckers',workDate);
     if(report?.totalKg && rate===null)issues.push(`Set the plucking rate for ${workDate}.`);
-    if(report&&rate!==null)for(const row of report.rows.filter(r=>r.kg>0))lines.push({workerId:row.workerId,workerNo:row.workerNo,workerName:row.name,team:'tea_pluckers',date:workDate,quantity:row.kg,rate,amount:earning(row.kg,rate)});
+    if (report && rate !== null) for (const row of report.rows.filter(r => r.kg > 0)) {
+      const amount = earning(row.kg,rate);
+      if (!amount) issues.push('Plucking wages round to zero for ' + row.workerNo + ' on ' + workDate + '. Check kilograms and rate.');
+      lines.push({workerId:row.workerId,workerNo:row.workerNo,workerName:row.name,team:'tea_pluckers',date:workDate,quantity:row.kg,rate,amount});
+    }
     days.push({date:workDate,team:'tea_pluckers',registered:roster.length,eligible:eligible.length,present:report?report.rows.filter(r=>r.kg>0).length:eligible.length?null:0,absent:report?report.rows.filter(r=>r.kg===0).length:eligible.length?null:0,notRecruited:roster.length-eligible.length,kg:report?.totalKg??(eligible.length?null:0),actualWages:report&&rate!==null?sumMoney(report.rows.map(r=>earning(r.kg,rate))):eligible.length?null:0,status:report?'actual':eligible.length?'awaiting_report':'no_workers'});
   }
   return {days,lines,issues};
@@ -658,8 +714,8 @@ function estimateWork(state: EstateState, start: string, cutoff: string, plan: P
   for (const team of DAILY_TEAMS) {
     const registered = roster.filter(p => p.team === team).length;
     if (!registered) continue;
-    const rate = rateFor(state, team, plan.paymentDate)?.amount;
-    if (rate === undefined) {
+    const rate = payableRate(state, team, plan.paymentDate);
+    if (rate === null) {
       issues.push(`Set the ${TEAM_LABELS[team]} rate for ${plan.paymentDate}.`);
       continue;
     }
@@ -671,9 +727,11 @@ function estimateWork(state: EstateState, start: string, cutoff: string, plan: P
   for (const [day, value] of [[cutoff, plan.requestLeafKg], [plan.paymentDate, plan.paymentLeafKg]] as const) {
     if (value === undefined && pluckers) issues.push(`Enter the green leaf estimate for ${day}, including zero if none is expected.`);
     const kg = value === undefined ? 0 : numeric(value, 'Estimated green leaf (kg)');
-    const rate = rateFor(state, 'tea_pluckers', day)?.amount ?? null;
+    const rate = payableRate(state, 'tea_pluckers', day);
     if (kg && rate === null) issues.push(`Set the plucking rate for ${day}.`);
-    leafEstimates.push({ date: day, kg, rate, amount: earning(kg, rate ?? 0) });
+    const amount = earning(kg, rate ?? 0);
+    if (kg && rate !== null && !amount) issues.push('Estimated plucking wages round to zero on ' + day + '. Check kilograms and rate.');
+    leafEstimates.push({ date: day, kg, rate, amount });
   }
   return { casualEstimates, leafEstimates };
 }
@@ -733,6 +791,8 @@ export function previewRequisition(state:EstateState,start:string,cutoffDate:str
       issues.push(`Explain why the earlier-week expense ${e.reference || e.id} is carried forward (12–500 characters).`);
     expenses.push({ expense: clone(e), requested: e.amount - e.paid, ...(carry ? { carryReason: reason } : {}) });
   }
+  const conflict = invoiceConflict(state, expenses.map(item => item.expense));
+  if (conflict) issues.push(duplicateInvoiceMessage(conflict));
   expenses.sort((a, b) => a.expense.date.localeCompare(b.expense.date) || a.expense.id.localeCompare(b.expense.id));
   const staff=weekDates(start).filter(d=>d<=cutoff&&!closure(state,d)).map(workDate=>{const out={date:workDate,present:0,absent:0,leave:0,official:0,off:0,unmarked:0};for(const p of state.people.filter(p=>p.kind==='staff'&&p.active)){const status=state.attendance.find(a=>a.personId===p.id&&a.date===workDate)?.status;if(status==='present'||status==='absent'||status==='leave'||status==='official'||status==='off')out[status]++;else if(status==='no_work')out.absent++;else out.unmarked++;}return out;});
   const actualCasual=sumMoney(wageLines.filter(l=>l.team!=='tea_pluckers').map(l=>l.amount)),actualLeaf=sumMoney(wageLines.filter(l=>l.team==='tea_pluckers').map(l=>l.amount));
@@ -776,21 +836,21 @@ function verifyMorningRequest(state: EstateState, request: PayRequisition, now: 
 }
 
 const ACTION_ROLES: Record<string, Role[]> = {
-  'transfer.send': ['director'], 'transfer.resolve': ['director'],
+  'transfer.send': ['director'], 'transfer.reassign': ['director'], 'transfer.resolve': ['director'],
   'transfer.acknowledge': ['manager'], 'transfer.withdraw': ['clerk'],
   'calendar.save': ['manager'],
   'person.save': ['director'], 'attendance.save': ['clerk'],
-  'casual.recruit': ['clerk'], 'casual.rename': ['clerk'], 'casual.mark': ['clerk'],
-  'plucker.recruit': ['clerk'], 'plucker.morningMark': ['clerk'], 'plucker.morningReport': ['clerk'], 'plucker.correctWeek': ['manager'], 'plucker.rename': ['clerk'], 'plucker.saveDay': ['clerk'], 'plucker.createReport': ['clerk'],
+  'casual.recruit': ['clerk'], 'casual.rename': ['manager'], 'casual.mark': ['clerk'],
+  'plucker.recruit': ['clerk'], 'plucker.morningMark': ['clerk'], 'plucker.morningReport': ['clerk'], 'plucker.correctWeek': ['manager'], 'plucker.rename': ['manager'], 'plucker.saveDay': ['clerk'], 'plucker.createReport': ['clerk'],
   'weighing.save': ['clerk'], 'weighing.delete': ['clerk'], 'delivery.save': ['clerk'],
   'receipt.save': ['clerk'], 'rate.save': ['manager'], 'forecast.save': ['clerk'],
   'requisition.supplement': ['manager'],
   'forecast.approve': ['manager'], 'requisition.submit': ['clerk'], 'requisition.approve': ['manager'], 'requisition.cancel': ['manager'], 'requisition.return': ['manager'], 'requisition.sendDirector': ['manager'], 'payroll.approve': ['manager'], 'payroll.reopen': ['manager'],
-  'cash.save': ['clerk'], 'payment.save': ['clerk'], 'count.save': ['manager'],
+  'cash.save': ['clerk'], 'cash.reviewReturn': ['manager'], 'payment.save': ['clerk'], 'count.save': ['manager'],
   'expense.save': ['clerk'], 'expense.approve': ['manager'], 'expense.pay': ['clerk'], 'sale.save': ['clerk'],
   'coffee.save': ['clerk'], 'coffee.approve': ['manager'], 'coffee.return': ['manager'], 'coffee.cancel': ['clerk'],
   'livestock.record': ['clerk'], 'livestock.handover': ['manager'], 'livestock.price': ['manager'],
-  'livestock.review': ['manager'], 'livestock.receive': ['director'],
+  'livestock.review': ['manager'], 'livestock.receive': ['director'], 'livestock.recover': ['director'], 'livestock.resolve': ['director'],
   'hass.save': ['clerk'], 'hass.approve': ['manager'], 'hass.return': ['manager'], 'hass.cancel': ['clerk'],
   'teaInput.save': ['clerk'], 'teaInput.approve': ['manager'], 'teaInput.return': ['manager'], 'teaInput.cancel': ['clerk'],
   'feed.save': ['clerk'], 'feed.approve': ['manager'], 'feed.return': ['manager'], 'feed.cancel': ['clerk'],
@@ -802,11 +862,13 @@ const ACTION_ROLES: Record<string, Role[]> = {
 export function applyAction(state: EstateState, action: Action, actor: Actor, clockTime = new Date()): EstateState {
   if (!action || typeof action.type !== 'string' || !Object.hasOwn(ACTION_ROLES, action.type)) fail('This action is not supported.');
   if (!actor || !Array.isArray(actor.roles) || !ACTION_ROLES[action.type].some(role => actor.roles.includes(role))) {
+    if (action.type === 'casual.rename' || action.type === 'plucker.rename')
+      fail('Recruit identity is locked after creation. Only the manager can approve a spelling correction.');
     fail('Your role does not permit this action.');
   }
   // The director may log funding, but cannot act as its recipient or clerk.
-  if (actor.roles.includes('director') && !['person.save', 'member.save', 'transfer.send', 'transfer.resolve', 'livestock.receive'].includes(action.type)) {
-    fail('Director access is read-only except for livestock handovers, Mobile Money funding, staff records and account administration.');
+  if (actor.roles.includes('director') && !['person.save', 'member.save', 'transfer.send', 'transfer.resolve', 'transfer.reassign', 'livestock.receive', 'livestock.recover', 'livestock.resolve'].includes(action.type)) {
+    fail('Director access is read-only except for livestock financial reviews, Mobile Money funding, staff records and account administration.');
   }
   const actorId = text(actor.id, 'Account ID');
   const actorName = text(actor.name || actor.email, 'Account name');
@@ -832,8 +894,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
   if (['casual.mark', 'plucker.morningMark', 'plucker.morningReport', 'plucker.saveDay', 'plucker.createReport',
     'attendance.save', 'weighing.save', 'delivery.save', 'foodReport.submit'].includes(action.type)
     && typeof payload.date === 'string' && !isSunday(payload.date.trim())) {
-    const reason = closure(next, payload.date.trim());
-    if (reason) fail(`${reason} on ${payload.date}. Check the work calendar before recording work.`);
+    assertWorkDate(next, payload.date.trim());
   }
 
   switch (action.type) {
@@ -859,7 +920,13 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
     case 'coffee.save':
     case 'coffee.approve':
     case 'coffee.return':
-    case 'coffee.cancel': { const result = applyCoffeeAction(next, action, actor, clockTime); audit(result.before,result.after); break; }
+    case 'coffee.cancel': {
+      const { before, after } = applyCoffeeAction(next, action, actor, clockTime);
+      if (after.kind === 'harvest' && ['coffee.save', 'coffee.approve'].includes(action.type))
+        checkHarvestSource(next, 'coffee', after.date, after.block, false);
+      if (after.kind === 'drying' && after.status === 'approved') checkStockChange(state, next);
+      audit(before, after); break;
+    }
     case 'livestock.price': {
       const product = payload.product as Product;
       if (typeof product !== 'string' || !Object.hasOwn(products, product)) fail('Choose a livestock product.');
@@ -885,21 +952,78 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       audit(previous, price);
       break;
     }
+    case 'livestock.resolve': {
+      const entry = custodyIssues(next).pending.find(e => e.id === payload.id);
+      if (!entry || entry.recordedBy === actorId) fail('Select an unresolved receipt assigned to an inactive manager.');
+      const before = { ...entry };
+      const evidence = text(payload.note, 'Evidence of resolution');
+      if (payload.decision === 'reject') {
+        entry.reason = evidence;
+        entry.status = 'rejected';
+        entry.reviewedBy = actorId;
+        entry.reviewedName = actorName;
+        entry.reviewedAt = now;
+      } else if (payload.decision === 'reassign') {
+        const manager = receivingManagers(next).find(m => m.email.toLowerCase() === payload.managerEmail);
+        if (!manager || manager.authUserId === entry.recordedBy || manager.authUserId === actorId)
+          fail('Select an independent active manager to confirm receipt.');
+        entry.resolution = 'Reassigned from ' + entry.managerName + ' by ' + actorName + ' · ' + evidence;
+        entry.managerId = manager.authUserId || manager.email.toLowerCase();
+        entry.managerName = manager.name;
+      } else fail('Choose reassignment or rejection.');
+      audit(before, entry);
+      break;
+    }
+    case 'livestock.recover':
     case 'livestock.record':
     case 'livestock.handover': {
       const entries = next.livestockEntries;
-      const handover = action.type === 'livestock.handover';
+      const recovery = action.type === 'livestock.recover';
+      const handover = action.type === 'livestock.handover' || recovery;
       const kind = handover ? 'handover' : payload.kind as Movement;
       if (typeof kind !== 'string' || !Object.hasOwn(movements, kind) || (!handover && kind === 'handover'))
         fail('Choose a valid livestock entry.');
       const entry: LivestockEntry = {
-        id: id('livestock'), kind, date: actualDate(payload.date, today), status: 'pending',
-        note: text(payload.note, 'Explanation', ['loss', 'use', 'addition', 'health', 'change'].includes(kind)),
+        id: id('livestock'), kind, date: recovery || kind === 'reversal' ? today : actualDate(payload.date, today), status: 'pending',
+        note: text(payload.note, 'Explanation', recovery || ['loss', 'use', 'addition', 'health', 'change', 'reversal'].includes(kind)),
         recordedAt: now, recordedBy: actorId, recordedName: actorName,
       };
-      if (kind === 'payment') {
-        const sale = entries.find(e => e.id === payload.saleId && e.kind === 'sale' && e.status === 'approved');
-        if (!sale) fail('Select an approved livestock sale.');
+      if (kind === 'use' || kind === 'loss') entry.bookLine = text(payload.bookLine, 'Book line', false, 80);
+      if (recovery) {
+        const fund = custodyIssues(next).funds.find(([id]) => id === payload.holderId);
+        if (!fund || fund[0] === actorId) fail('Select proceeds held by an inactive manager.');
+        entry.holderId = fund[0];
+        entry.holderName = fund[1].name;
+        entry.status = 'approved';
+        entry.reviewedBy = actorId;
+        entry.reviewedName = actorName;
+        entry.reviewedAt = now;
+      }
+      if (kind === 'reversal' || kind === 'payment') {
+        const summary = livestockSummary(entries);
+        const invoice = summary.sales.find(row => row.sale.id === payload.saleId);
+        const sale = invoice?.sale;
+        if (!invoice || !sale) fail('Select an approved livestock sale.');
+        if (reversalFor(entries,sale.id)) fail('This invoice already has a reversal in progress.');
+        if (kind === 'reversal') {
+          if (invoice.pending) fail('Resolve pending payments before reversing this sale.');
+          if (payload.stockVerified !== true) fail('Verify the stock is physically available before requesting a reversal.');
+          entry.refundTotal = invoice.confirmed;
+          if (entry.refundTotal) {
+            entry.directorRefund = numeric(payload.directorRefund, 'Director refund', 0);
+            if (entry.directorRefund > entry.refundTotal) fail('Refund exceeds the confirmed payments.');
+            if (entry.directorRefund < entry.refundTotal) {
+              entry.holderId = text(payload.holderId, 'Refunding manager');
+              entry.holderName = summary.holders.get(entry.holderId)?.name;
+              if (!entry.holderName || !activeHolderIds(next).has(entry.holderId))
+                fail('Choose an active manager with confirmed funds or recover the proceeds first.');
+            }
+            entry.reference = text(payload.reference, 'Refund evidence reference', true, 80);
+            const key = transactionKey(entry.reference);
+            if (!key || entries.some(e => e.status !== 'rejected' && e.reference && transactionKey(e.reference) === key)
+              || transferReferenceUsed(next,entry.reference)) fail('Use a unique refund reference.');
+          }
+        }
         if (entry.date < sale.date) fail('Payment cannot precede the sale.');
         entry.saleId = sale.id;
         entry.buyer = sale.buyer;
@@ -964,7 +1088,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const entries = next.livestockEntries;
       const entry = entries.find(e => e.id === payload.id);
       if (!entry || entry.status !== 'pending') fail('This entry is no longer awaiting review.');
-      if ((entry.kind === 'handover') !== (action.type === 'livestock.receive') || !canReview(entry, actor))
+      if ((entry.kind === 'handover' || entry.kind === 'reversal') !== (action.type === 'livestock.receive') || !canReview(entry, actor))
         fail('You cannot confirm this livestock entry.');
       const before = { ...entry };
       if (payload.decision === 'reject') {
@@ -977,6 +1101,11 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       entry.reviewedName = actorName;
       entry.reviewedAt = now;
       if (entry.status === 'approved') {
+        if (entry.kind === 'reversal') {
+          if (entries.some(e => e.departureId === entry.saleId && e.status === 'pending'))
+            fail('Resolve the pending milking exemption first.');
+          if (entry.holderId) checkAvailability(entries, { ...entry, kind: 'handover' });
+        }
         checkAnimals(entries, entry);
         checkAvailability(entries, entry);
       }
@@ -987,7 +1116,12 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
     case 'hass.save':
     case 'hass.approve':
     case 'hass.return':
-    case 'hass.cancel': { const result = applyHassAction(next, action, actor, clockTime); audit(result.before, result.after); break; }
+    case 'hass.cancel': {
+      const { before, after } = applyHassAction(next, action, actor, clockTime);
+      if (after.kind === 'harvest' && ['hass.save', 'hass.approve'].includes(action.type))
+        checkHarvestSource(next, 'hass', after.date, after.block, false);
+      audit(before, after); break;
+    }
     case 'feed.save':
     case 'feed.approve':
     case 'feed.return':
@@ -1065,19 +1199,38 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const start = weekDate(payload.weekStart);
       const workTeam = team(payload.team);
       if (!isDailyTeam(workTeam)) fail('Weekly recruitment is for tea shamba, coffee and Hass only.');
+      const recruitedOn = casualFirstWorkDate(next, start, clockTime);
+      if (clock.registerWeek === start && clock.recruitmentOpen && recruitedOn > addDays(start, 5))
+        fail('Recruitment is closed. No working day with an open check-in remains this week.');
       if (!recruitmentOpen(next, start, clockTime)) fail('Recruitment is closed. It opens Sunday at 18:00 and closes Tuesday at 18:00, Uganda time.');
+      if (payload.recruitedOn !== undefined && payload.recruitedOn !== recruitedOn)
+        fail('The first work day has changed. Review the recruitment date and try again.');
       const names = array(payload.names, 'Worker names');
       if (!names.length || names.length > 250) fail('Enter between 1 and 250 worker names.');
       let sequence = nextCasualSequence(next, start, workTeam);
       const recruited: Person[] = names.map(value => {
-        const name = text(value, 'Worker full name', true, 150);
+        const name = cleanWorkerName(text(value, 'Worker full name', true, 150));
         const n = sequence++;
-        return { id: id('person'), workerNo: casualNumber(workTeam, n), name, kind: 'casual', team: workTeam, active: true, recruitmentWeek: start, recruitmentSequence: n, recruitedOn: nextWorkDate(next, clock.today < start ? start : clock.today) };
+        return { id: id('person'), workerNo: casualNumber(workTeam, n), name, kind: 'casual', team: workTeam, active: true, recruitmentWeek: start, recruitmentSequence: n, recruitedOn };
       });
-      next.people.push(...recruited); audit(null, recruited, { weekStart: start, team: workTeam }); break;
+      const confirmation = confirmDistinctWorkers(recruitmentMatches(next, start, recruited.map(p => p.name)), payload.confirmedDistinct);
+      next.people.push(...recruited);
+      audit(null, recruited, { weekStart: start, team: workTeam, recruitedOn, recruitmentDate: clock.today, localTime: clock.localTime, ...confirmation }); break;
     }
-    case 'casual.rename': {
-      fail('Recruit identity is locked after creation. Name changes are not permitted.');
+    case 'casual.rename':
+    case 'plucker.rename': {
+      const person = findPerson(next, payload.personId);
+      if (!person.recruitmentWeek || nameCorrectionLocked(next, person) ||
+          (action.type === 'plucker.rename') !== isWeeklyPlucker(person))
+        fail('Choose an active weekly recruit without approved payroll or payments.');
+      if (payload.originalName !== person.name) fail('The name has changed. Refresh the register before correcting it.');
+      const name = cleanWorkerName(text(payload.name, 'Corrected full name', true, 150));
+      if (name === person.name) fail('Enter a different spelling.');
+      const reason = text(payload.reason, 'Correction reason', true, 500);
+      const confirmation = confirmDistinctWorkers(recruitmentMatches(next, person.recruitmentWeek, [name], person.id), payload.confirmedDistinct);
+      const corrected = { ...person, name };
+      put(next.people, corrected);
+      audit(person, corrected, { weekStart: person.recruitmentWeek, reason, ...confirmation }); break;
     }
     case 'casual.mark': {
       const person = findPerson(next, payload.personId);
@@ -1086,6 +1239,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const present = payload.present;
       if (!person.recruitmentWeek || !isDailyTeam(person.team) || !next.weeklyCasualStart || person.recruitmentWeek < next.weeklyCasualStart) fail('Select a worker in the weekly casual register.');
       if (workDate !== clock.today || !weekDates(person.recruitmentWeek).includes(workDate)) fail('Attendance can only be changed on the current working day.');
+      if (person.recruitedOn && workDate < person.recruitedOn) fail(`This worker starts on ${person.recruitedOn}. Attendance cannot be recorded before the first work day.`);
       assertUnlocked(next, workDate);
       if (!canMarkCasual(next, person, workDate, present, clockTime)) fail(present ? 'Attendance checking closes at 08:00 AM Uganda time. You can only uncheck workers already present.' : 'Only a currently checked worker can be unchecked.');
       const old = next.attendance.find(a => a.personId === person.id && a.date === workDate);
@@ -1145,9 +1299,11 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       let sequence = pluckerSequence(next, start);
       const recruits: Person[] = names.map(value => {
         const n = sequence++;
-        return { id: id('person'), workerNo: pluckerNumber(n), name: text(value, 'Plucker full name', true, 150), kind: 'casual', team: 'tea_pluckers', active: true, recruitmentWeek: start, recruitmentSequence: n, recruitedOn };
+        return { id: id('person'), workerNo: pluckerNumber(n), name: cleanWorkerName(text(value, 'Plucker full name', true, 150)), kind: 'casual', team: 'tea_pluckers', active: true, recruitmentWeek: start, recruitmentSequence: n, recruitedOn };
       });
-      next.people.push(...recruits); audit(null, recruits, { weekStart: start, recruitedOn, recruitmentDate: clock.today, localTime: clock.localTime }); break;
+      const matches = recruitmentMatches(next, start, recruits.map(p => p.name), undefined, misplacedPluckers(next, clockTime).map(item => item.person));
+      const confirmation = confirmDistinctWorkers(matches, payload.confirmedDistinct);
+      next.people.push(...recruits); audit(null, recruits, { weekStart: start, recruitedOn, recruitmentDate: clock.today, localTime: clock.localTime, ...confirmation }); break;
     }
     case 'plucker.correctWeek': {
       const person = findPerson(next, payload.personId);
@@ -1155,12 +1311,10 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       if (!eligible) fail('Only an unused plucker incorrectly assigned to a future week during this working week can be corrected. Approved or linked records are locked.');
       const reason = text(payload.reason, 'Correction reason', true, 500);
       const start = mondayOf(clock.today);
+      const confirmation = confirmDistinctWorkers(recruitmentMatches(next, start, [person.name], person.id), payload.confirmedDistinct);
       const sequence = pluckerSequence(next, start);
       const corrected: Person = { ...person, workerNo: pluckerNumber(sequence), recruitmentWeek: start, recruitmentSequence: sequence, recruitedOn: eligible.firstWork };
-      put(next.people, corrected); audit(person, corrected, { reason, originalRecruitmentDate: eligible.firstWork, weekStart: start }); break;
-    }
-    case 'plucker.rename': {
-      fail('Recruit identity is locked after creation. Name changes are not permitted.');
+      put(next.people, corrected); audit(person, corrected, { reason, originalRecruitmentDate: eligible.firstWork, previousStart: person.recruitedOn, correctedStart: corrected.recruitedOn, weekStart: start, ...confirmation }); break;
     }
     case 'plucker.saveDay':
     case 'plucker.createReport': {
@@ -1239,6 +1393,13 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const old = existing(next.attendance, payload.id, 'Attendance');
       const person = findPerson(next, payload.personId);
       const workDate = actualDate(payload.date, today, 'Work date');
+      if (old && (person.kind === 'staff' || findPerson(next, old.personId).kind === 'staff') &&
+          (old.personId !== person.id || old.date !== workDate)) {
+        fail('Staff attendance corrections must keep the original person and date.');
+      }
+      if (person.kind === 'staff' && !person.active && !old) {
+        fail('Cannot add attendance for inactive staff. Only existing marks can be corrected.');
+      }
       // Staff attendance has no casual wage basis and remains correctable after
       // casual payroll closes. Only attendance that affects wages is locked.
       if (person.kind === 'casual') assertUnlocked(next, workDate);
@@ -1360,6 +1521,8 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const entry: FactoryReceipt = { id: receiptId, number, date: receiptDate, receivedDate, factoryKg, billableKg, coverage, attachmentId: text(payload.attachmentId, 'Attachment ID', false, 250) || undefined, notes: text(payload.notes, 'Notes', false, 2000) };
       const linkedSales = next.sales.filter(sale => sale.receiptId === receiptId);
       if (linkedSales.length > 1) fail('This factory receipt is linked to more than one sale. Resolve the duplicate sales before changing it.');
+      if (linkedSales.length && billableKg === null) fail('A linked sale requires confirmed billable kilograms. Keep the agreed weight on this receipt.');
+      if (linkedSales.some(sale => sale.date < receiptDate)) fail('The factory receipt cannot be dated after the linked sale.');
       if (billableKg !== null && linkedSales.some(sale => sale.unit.toLocaleLowerCase() !== 'kg' || scaled(sale.quantity) !== scaled(billableKg))) {
         fail('The revised billable kilograms conflict with the linked sale. Correct the sale or record a separate documented settlement before changing the receipt.');
       }
@@ -1369,9 +1532,12 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const workTeam = team(payload.team);
       const effectiveFrom = date(payload.effectiveFrom, 'Rate effective date');
       const amount = numeric(payload.amount, 'Wage rate');
+      if (amount < MIN_WAGE_RATE) fail('Enter a wage rate of at least UGX ' + MIN_WAGE_RATE + '.');
       const reason = text(payload.reason, 'Rate change reason', true, 2000);
       const old = rateFor(next, workTeam, effectiveFrom);
-      const entry: WageRate = { id: id('rate'), team: workTeam, amount, effectiveFrom, reason, createdAt: now, createdBy: actorId };
+      if (old?.effectiveFrom === effectiveFrom && old.amount === amount)
+        fail('This rate is already set for this team and effective date.');
+      const entry: WageRate = { id: id('rate'), team: workTeam, amount, effectiveFrom, reason, createdAt: now, createdBy: actorId, createdByName: actorName };
       next.rates.push(entry); audit(old, entry); break;
     }
     case 'forecast.save':
@@ -1425,6 +1591,8 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
         if(req.expenses.some(item=>{const current=next.expenses.find(e=>e.id===item.expense.id);return !current||!matchesRequisitionExpense(current,item.expense);}))fail('A selected expense changed after preparation. Return this requisition to the clerk for correction.');
         const duplicate=allRequisitions(next).some(other=>other.id!==req.id&&activeRequest(other)&&!requisitionExpired(other,clockTime)&& (other.approvedAt||other.directorSubmittedAt||other.weekStart===currentWorkWeek(clockTime)) && other.expenses.some(item=>req.expenses.some(claim=>claim.expense.id===item.expense.id)));
         if(duplicate)fail('An expense is already claimed by another active or approved requisition. It cannot be funded twice.');
+        const conflict = invoiceConflict(next, req.expenses.map(item => item.expense));
+        if (conflict) fail(duplicateInvoiceMessage(conflict));
         if (req.paymentDate) {
           verifyMorningRequest(next, req, clockTime);
         } else if(req.wageLines){
@@ -1436,7 +1604,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
           if(latest.issues.length||JSON.stringify(eligible)!==JSON.stringify(req.wageLines))fail('Work records or wage rates changed since this request was prepared. Return it to the clerk for a corrected request.');
         }
         if(action.type==='requisition.approve') {req.approvedAt=now;req.approvedBy=actorId;req.approvedByName=actorName;}
-        else {req.directorSubmittedAt=now;req.directorSubmittedBy=actorId;req.directorSubmittedByName=actorName;}
+        else {req.directorSubmittedAt=now;req.directorSubmittedBy=actorId;req.directorSubmittedByEmail=actor.email.toLowerCase();req.directorSubmittedByName=actorName;}
       }
       audit(before,req,{weekStart:start});break;
     }
@@ -1453,7 +1621,12 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
         ? 'Confirm all six Monday–Saturday entries for each included worker. Blank days are pending, not zero.'
         : 'Confirm all work days through payment day for each worker. Blank days are pending, not zero.');
       requireDailyLeafReports(next, start, weekDates(start).indexOf(end) + 1);
-      if (rows.some(row => row.missingRates > 0)) fail('Set the missing work-date wage rates before final payroll approval.');
+      for (const row of rows) {
+        const issue = row.daily.find(day => day.status === 'rate_needed');
+        if (!issue) continue;
+        if (issue.rate !== null) fail('Wages round to zero for ' + row.workerNo + ' on ' + issue.date + '. Check the quantity and wage rate.');
+        fail('Set the missing work-date wage rates before final payroll approval. Check ' + row.workerNo + ' on ' + issue.date + '.');
+      }
       const final: FinalPayroll = { id: id('payroll'), approvedAt: now, approvedBy: actorId, paymentDate: end, rows: clone(rows), total: sumMoney(rows.map(row => row.gross)) };
       week.final = final; audit(null, final, { weekStart: start }); break;
     }
@@ -1474,7 +1647,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
         wageCashHeld: 0, expenseTotal: 0, wageRequest: basis.amount, total: basis.amount,
         submittedAt: now, submittedBy: actorId, submittedByName: actorName,
         approvedAt: now, approvedBy: actorId, approvedByName: actorName,
-        directorSubmittedAt: now, directorSubmittedBy: actorId, directorSubmittedByName: actorName,
+        directorSubmittedAt: now, directorSubmittedBy: actorId, directorSubmittedByEmail: actor.email.toLowerCase(), directorSubmittedByName: actorName,
       };
       if (week.requisition) (week.requisitions ??= []).push(week.requisition);
       week.requisition = request;
@@ -1511,16 +1684,36 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
         if (!request?.approvedAt || !request.directorSubmittedAt || !request.directorSubmittedBy || !activeRequest(request))
           fail('Select an approved requisition sent to the director.');
         if (request.directorSubmittedBy === actorId) fail('The sender and receiving manager must be different people.');
+        if (amount > wages) {
+          const conflict = invoiceConflict(next, request.expenses.map(item => item.expense));
+          if (conflict) fail(duplicateInvoiceMessage(conflict));
+        }
         const { remaining, wageRoom, expenseRoom } = transferRoom(next, week, request);
         if (amount > remaining) fail('This exceeds the unfunded requisition balance. Check existing wage funds and pending transfers.');
         if (wages > amount || wages > wageRoom || amount - wages > expenseRoom) fail('Check the remaining wage and expense amounts on this request.');
         note = text(payload.note, 'Reason for partial funding', amount < remaining, 500);
         releasedAt = request.directorSubmittedAt;
-        receiver = { requestId: request.id, managerId: request.directorSubmittedBy,
-          managerName: request.directorSubmittedByName || request.approvedByName || 'Manager' };
+        const original = activeRecipient(next, request.directorSubmittedBy, request.directorSubmittedByEmail);
+        if (original) {
+          receiver = { requestId: request.id, managerId: request.directorSubmittedBy,
+            managerEmail: original.email.toLowerCase(), managerName: original.name };
+        } else {
+          const replacement = receivingManagers(next).find(m => m.email.toLowerCase() === payload.managerEmail);
+          if (!replacement || replacement.authUserId === actorId || replacement.email === actor.email)
+            fail('Select an active replacement manager. The original receiving account is inactive or unverified.');
+          note = text(payload.note, 'Reason and evidence for changing the receiving manager', true, 500);
+          receiver = { requestId: request.id, managerId: replacement.authUserId || replacement.email.toLowerCase(),
+            managerEmail: replacement.email.toLowerCase(), managerName: replacement.name };
+        }
       }
       const network = payload.network;
       if (network !== 'MTN' && network !== 'Airtel') fail('Choose MTN or Airtel.');
+      // Previously saved clients report only the principal. Never invent an
+      // extra payment for a transfer already made without an allowance.
+      const quote = withdrawalQuote(network, amount, payload.withdrawals === undefined ? [] :
+        array(payload.withdrawals, 'Planned withdrawals').map(v => numeric(v, 'Cash withdrawal', 0, true)));
+      if ((payload.withdrawals !== undefined || payload.totalSent !== undefined) && payload.totalSent !== quote.total)
+        fail('The total including withdrawal charges changed. Review the amount before recording the transfer.');
       const phone = text(payload.phone, 'Manager’s Mobile Money number').replace(/[\s()-]/g, '').replace(/^\+?256/, '0');
       if (!/^07\d{8}$/.test(phone)) fail('Enter the manager’s Uganda mobile number, for example 07XX XXX XXX.');
       const reference = text(payload.reference, 'Mobile Money transaction ID', true, 80).toUpperCase();
@@ -1536,12 +1729,14 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const attachmentId = text(payload.attachmentId, 'Transfer evidence', false, 80);
       const transfer: MobileTransfer = {
         id: id('transfer'), ...receiver, amount, wages, network, phone, reference,
+        ...(payload.withdrawals !== undefined && { withdrawal: quote.withdrawal }),
         sentAt: instant.toISOString(), recordedAt: now, sentBy: actorId, sentByName: actorName,
         ...(note && { note }), ...(attachmentId && { attachmentId }),
       };
       (week.transfers ??= []).push(transfer);
       audit(null, transfer, { weekStart: start }); break;
     }
+    case 'transfer.reassign':
     case 'transfer.acknowledge':
     case 'transfer.resolve':
     case 'transfer.withdraw': {
@@ -1567,31 +1762,91 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       }
       if (transfer.confirmation) fail('This acknowledgement is final.');
       const identity = { at: now, by: actorId, name: actorName };
-      if (action.type === 'transfer.acknowledge') {
+      if (action.type === 'transfer.reassign') {
+        if (activeRecipient(next, transfer.managerId, transfer.managerEmail))
+          fail('This transfer already has an active manager.');
+        const replacement = receivingManagers(next).find(m => m.email.toLowerCase() === payload.managerEmail);
+        if (!replacement || replacement.authUserId === actorId || replacement.email === actor.email)
+          fail('Select an active replacement manager.');
+        const note = text(payload.note, 'Evidence of custody', true, 500);
+        (transfer.assignments ??= []).push({ ...identity, previousId: transfer.managerId, previousName: transfer.managerName, note });
+        transfer.managerEmail = replacement.email.toLowerCase();
+        transfer.managerId = replacement.authUserId || transfer.managerEmail;
+        transfer.managerName = replacement.name;
+        if (transfer.report) {
+          (transfer.previousReports ??= []).push(transfer.report);
+          delete transfer.report;
+        }
+      } else if (action.type === 'transfer.acknowledge') {
         if (!receivesTransfer(transfer, actor)) fail(transfer.requestId ? 'Only the manager who sent this requisition can acknowledge the transfer.' : 'Only the receiving manager can acknowledge this direct transfer.');
         const amount = numeric(payload.amount, 'Amount received', 0);
-        if (amount !== transfer.amount) {
-          if (transfer.report) fail('A discrepancy has already been reported. Ask the director to review it.');
+        if (amount !== totalSent(transfer)) {
+          if (transfer.report) {
+            if (transfer.report.amount === amount) fail('This amount has already been reported.');
+            (transfer.previousReports ??= []).push(transfer.report);
+          }
           const note = text(payload.note, 'Discrepancy explanation', true, 500);
           transfer.report = { ...identity, amount, note };
         } else {
           if (transfer.report) transfer.resolution = { ...identity, note: text(payload.note, 'How the discrepancy was resolved', true, 500) };
-          transfer.confirmation = { ...identity, amount, wages: transfer.wages };
+          const charge = withdrawalAllowance(transfer);
+          transfer.confirmation = { ...identity, amount: transfer.amount, wages: transfer.wages,
+            ...(charge && { withdrawalCharge: charge }) };
         }
       } else {
         const report = transfer.report;
+        if (!activeRecipient(next,transfer.managerId,transfer.managerEmail)) fail('Verify the receiving manager and reassign confirmation first.');
         if (!report || actorId === transfer.managerId) fail('A manager discrepancy report is required before director review.');
         // Release the original reservation and validate the corrected allocation against all other transfers.
         const request = transfer.requestId && requisitionById(week, transfer.requestId);
-        const { remaining, wageRoom, expenseRoom } = request ? transferRoom(next, week, request) : { remaining: 0, wageRoom: 0, expenseRoom: 0 };
+        const { wageRoom, expenseRoom } = request ? transferRoom(next, week, request) : { wageRoom: 0, expenseRoom: 0 };
         const wages = numeric(payload.wages, 'Confirmed wage portion', 0);
-        if (report.amount > remaining + transfer.amount || wages > report.amount || wages > wageRoom + transfer.wages ||
-          report.amount - wages > expenseRoom + transfer.amount - transfer.wages)
+        const charge = numeric(payload.withdrawalCharge ?? 0, 'Confirmed withdrawal allowance', 0);
+        if (charge > withdrawalAllowance(transfer) || charge > report.amount)
+          fail('Check the withdrawal allowance against the amount received and the original charges.');
+        // An overpayment must be returned and evidenced before closing the
+        // discrepancy. It cannot be allocated to another wage or supplier claim.
+        const excess = Math.max(0, report.amount - totalSent(transfer));
+        if (excess) {
+          const reference = text(payload.returnReference, 'Evidence reference for the returned excess', true, 80).toUpperCase();
+          const key = transactionKey(reference);
+          if (!key || transferReferenceUsed(next,reference) || next.cash.some(c => transactionKey(c.reference) === key))
+            fail('Use a unique reference for the returned excess.');
+          transfer.excessReturn = {amount: excess, reference};
+        }
+        const funded = report.amount - excess - charge;
+        if (funded > transfer.amount || wages > funded || wages > wageRoom + transfer.wages ||
+          funded - wages > expenseRoom + transfer.amount - transfer.wages)
           fail('The corrected payment exceeds the wage or expense balance. Check the transfer with the manager.');
         transfer.resolution = { ...identity, note: text(payload.note, 'Resolution explanation', true, 500) };
-        transfer.confirmation = { at: report.at, by: report.by, name: report.name, amount: report.amount, wages };
+        transfer.confirmation = { at: report.at, by: report.by, name: report.name, amount: funded, wages,
+          ...(charge && { withdrawalCharge: charge }) };
       }
       audit(before, transfer, { weekStart: start }); break;
+    }
+    case 'cash.reviewReturn': {
+      const start = weekDate(payload.weekStart);
+      const request = getWeek(next,start).returnRequests?.find(r => r.movement.id === payload.id);
+      if (!request || request.review) fail('This return is no longer awaiting approval.');
+      const entry = request.movement;
+      if (entry.recordedBy === actorId) fail('An independent manager must review this return.');
+      const before = clone(request);
+      const decision = payload.decision;
+      if (decision !== 'approve' && decision !== 'reject') fail('Choose whether to approve or reject this return.');
+      const note = text(payload.note, 'Return review evidence', true, 500);
+      if (decision === 'approve') {
+        manager(next, entry.managerId);
+        if (entry.amount > cashTotals(next, start, entry.date).expected || entry.amount > cashTotals(next, start).expected)
+          fail('The cash balance has changed. Reject the request and check the cash held.');
+        if (transferReferenceUsed(next,entry.reference) || next.cash.some(c => c.weekStart === start &&
+            c.type === 'return' && transactionKey(c.reference) === transactionKey(entry.reference)))
+          fail('This return reference is already recorded.');
+        next.cash.push(clone(entry));
+        assertCashTimeline(next,start);
+      }
+      request.review = {decision,note,by:actorId,name:actorName,at:now};
+      audit(before,request,{weekStart:start});
+      break;
     }
     case 'cash.save': {
       const start = weekDate(payload.weekStart); const cashDate = actualDate(payload.date, today, 'Cash date');
@@ -1601,12 +1856,34 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const entry: CashMovement = { id: id('cash'), weekStart: start, type: payload.type, date: cashDate, amount, managerId: cashManager.id, reference: text(payload.reference, 'Cash reference', true, 250), recordedBy: actorId };
       const key = transactionKey(entry.reference);
       if (!key) fail('Enter a cash reference.');
-      if (transferReferenceUsed(next, entry.reference) || next.cash.some(c => c.transferId && transactionKey(c.reference) === transactionKey(entry.reference)))
+      if (cashDate < start) {
+        if (entry.type === 'return') fail('The return date cannot precede the payroll week.');
+        entry.reason = text(payload.reason, 'Explanation for receiving cash before this payroll week', true, 500);
+      }
+      if (transferReferenceUsed(next, entry.reference))
         fail('This Mobile Money transaction is already recorded. Use the linked withdrawal in Mobile Money.');
       if (next.cash.some(c => c.weekStart === start && c.type === entry.type && transactionKey(c.reference) === key))
         fail('This cash reference is already recorded for this type of movement this week. Check the cash register before adding a separate transaction.');
       if (entry.type === 'receipt' && getWeek(next, start).transfers?.length && payload.separateReceipt !== true)
         fail('Use the linked Mobile Money withdrawal or confirm this is a separate physical cash receipt.');
+      if (entry.type === 'return') {
+        const week = mutableWeek(next,start);
+        if (week.returnRequests?.some(r => !r.review && transactionKey(r.movement.reference) === key))
+          fail('This return is already awaiting manager approval.');
+        const cash = calculateCash(next,start);
+        // Validate even a proposed return against already posted, later payouts.
+        assertCashTimeline({...next,cash:[...next.cash,entry]},start);
+        const dated = cashTotals(next,start,cashDate);
+        const free = Math.min(cash.free, Math.max(0,dated.expected - (cash.owed + cash.paid - dated.paid)));
+        if (amount > free) {
+          if (payload.requestReview !== true) fail('This return uses cash reserved for unpaid wages. Request manager approval.');
+          entry.reason = text(payload.reason, 'Reason for returning reserved wages', true, 500);
+          const request = {movement:entry, requestedAt:now, requestedByName:actorName};
+          (week.returnRequests ??= []).push(request);
+          audit(null,request,{weekStart:start,reservedAmount:amount-free});
+          break;
+        }
+      }
       next.cash.push(entry); assertCashTimeline(next, start); audit(null, entry); break;
     }
     case 'payment.save': {
@@ -1632,9 +1909,10 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
     }
     case 'count.save': {
       const start = weekDate(payload.weekStart), countDate = actualDate(payload.date, today, 'Count date');
+      if (countDate < start) fail('The count date cannot precede the payroll week.');
       const cashManager = manager(next, payload.managerId), amount = numeric(payload.amount, 'Counted cash', 0);
       const expected = cashTotals(next, start, countDate).expected;
-      const entry: CashCount = { id: id('count'), weekStart: start, date: countDate, amount, expected, difference: sumMoney([amount, -expected]), managerId: cashManager.id, notes: text(payload.notes, 'Count notes', false, 2000), recordedBy: actorId };
+      const entry: CashCount = { id: id('count'), weekStart: start, date: countDate, amount, expected, difference: sumMoney([amount, -expected]), managerId: cashManager.id, notes: text(payload.notes, 'Explanation for the cash count difference', amount !== expected, 2000), recordedBy: actorId };
       next.counts.push(entry); audit(null, entry); break;
     }
     case 'expense.save': {
@@ -1655,13 +1933,12 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
         updatedAt: now, updatedBy: actorId, updatedByName: actorName, version: id('expense_version') };
       // A duplicate invoice would otherwise acquire a second ID and could
       // bypass the per-invoice claim check on the next requisition.
-      const invoiceKey = transactionKey(entry.reference);
+      const key = invoiceKey(entry.supplier, entry.reference);
+      if (!key) fail('Enter a receipt or voucher reference for this expense.');
       if (feedInvoiceExists(next, entry.supplier, entry.reference))
         fail('This invoice is already in Animal feeds. Approval creates its supplier expense automatically.');
-      if (invoiceKey && next.expenses.some(e => e.id !== entry.id && e.date === entry.date &&
-        e.amount === entry.amount && e.supplier.trim().toUpperCase() === entry.supplier.toUpperCase() &&
-        transactionKey(e.reference) === invoiceKey))
-        fail('An invoice with this supplier, reference, date and amount already exists. Check the expense register before entering it again.');
+      if (next.expenses.some(e => e.id !== entry.id && invoiceKey(e.supplier, e.reference) === key))
+        fail('An invoice with this supplier and reference already exists. Check the expense register before entering it again.');
       put(next.expenses, entry); audit(old, entry); break;
     }
     case 'expense.approve': {
@@ -1670,6 +1947,8 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       if (expense.approvedAt) fail('This expense has already been approved and is locked.');
       if (!canApproveExpense(actor, expense)) fail('A different manager account must approve the clerk’s expense.');
       if (payload.expectedVersion !== (expense.version ?? null)) fail('The expense changed since review. Refresh and review the current details before approving.');
+      const conflict = invoiceConflict(next, [expense]);
+      if (conflict) fail(duplicateInvoiceMessage(conflict));
       const before = clone(expense);
       expense.approvedAt = now; expense.approvedBy = actorId; expense.approvedByName = actorName;
       audit(before, expense); break;
@@ -1685,7 +1964,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       if (amount > expense.amount - expense.paid) fail('The payment exceeds the unpaid expense balance.');
       const key = transactionKey(reference);
       if (!key) fail('Enter a supplier payment reference.');
-      if (supplierReferenceUsed(next, expense.id, key))
+      if (supplierPayments(next.audit).get(expense.id)?.some(p => transactionKey(p.reference) === key))
         fail('This payment reference is already recorded on this invoice. Check the supplier payments before recording another instalment.');
       const before = clone(expense);
       const request = releasedExpenseRequest(next, expense.id);
@@ -1700,17 +1979,31 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const total = earning(qty, price), received = old?.received ?? 0;
       if (payload.received !== undefined && numeric(payload.received, 'Money received', 0) !== received) fail('Record customer collections separately; saving a sale cannot change money received.');
       if (received > 0) fail('A sale with recorded collections cannot be edited. Record additional payments separately.');
+      if (total < 1) fail('The sale total must be at least UGX 1. Check the price and quantity.');
+      const saleDate = actualDate(payload.date, today, 'Sale date');
       const receiptId = text(payload.receiptId, 'Factory receipt ID', false, 250) || undefined;
       const saleUnit = text(payload.unit, 'Quantity unit', true, 40);
+      if (old?.receiptId && !receiptId) fail('Keep a factory receipt linked to this sale. Enter an adjustment separately.');
       if (receiptId) {
         const receipt = next.receipts.find(item => item.id === receiptId);
         if (saleCrop !== 'tea' || !receipt) fail('A linked factory receipt must exist and belong to a tea sale.');
         if (next.sales.some(sale => sale.id !== old?.id && sale.receiptId === receiptId)) fail('This factory receipt already has a recorded sale. Edit that sale or record a separate documented settlement without reusing the receipt.');
         if (saleUnit.toLocaleLowerCase() !== 'kg') fail('A sale linked to a factory receipt must use kilograms (kg).');
-        if (receipt.billableKg !== null && scaled(qty) !== scaled(receipt.billableKg)) fail('The sale quantity must match the receipt’s billable kilograms. Record a different agreed settlement separately with its own reference.');
+        if (saleDate < receipt.date) fail('A linked sale cannot be dated before the factory receipt.');
+        if (receipt.billableKg == null || receipt.billableKg <= 0 || receipt.billableKg > receipt.factoryKg)
+          fail('Confirm the billable kilograms on the factory receipt before linking a sale.');
+        if (scaled(qty) !== scaled(receipt.billableKg)) fail('The sale quantity must match the receipt’s billable kilograms. Record a different agreed settlement separately with its own reference.');
       }
-      const reference = text(payload.reference, 'Sale reference', saleCrop === 'tea' && !receiptId, 250);
-      const entry: Sale = { id: old?.id ?? id('sale'), date: actualDate(payload.date, today, 'Sale date'), crop: saleCrop, buyer: text(payload.buyer, 'Buyer', true, 150), product: text(payload.product, 'Product', true, 150), quantity: qty, unit: receiptId ? 'kg' : saleUnit, price, total, received, reference, receiptId };
+      const reference = text(payload.reference, 'Sale reference');
+      const buyer = text(payload.buyer, 'Buyer', true, 150);
+      const key = invoiceKey(buyer, reference);
+      if (!key) fail('Enter a valid sale reference.');
+      if (next.sales.some(s => s.id !== old?.id && invoiceKey(s.buyer, s.reference) === key))
+        fail('An invoice with this buyer and reference already exists. Check the sales register.');
+      const entry: Sale = { id: old?.id ?? id('sale'), date: saleDate, originalDate: old?.originalDate ?? old?.date ?? saleDate,
+        crop: saleCrop, buyer, product: text(payload.product, 'Product', true, 150), quantity: qty,
+        unit: receiptId ? 'kg' : saleUnit, price, total, received, reference, receiptId };
+      checkSaleStock(next, entry);
       put(next.sales, entry); audit(old, entry); break;
     }
     case 'sale.collect': {
@@ -1718,13 +2011,33 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const amount = numeric(payload.amount, 'Collection amount', 0, true), reference = text(payload.reference, 'Collection reference', true, 250);
       const collectionDate = actualDate(payload.date ?? today, today, 'Collection date');
       if (collectionDate < sale.date) fail('A buyer collection cannot be dated before the sale.');
+      const key = transactionKey(reference);
+      if (!/[\p{L}\p{N}]/u.test(key)) fail('Enter a valid payment reference.');
+      if (next.audit.some(event => {
+        if (event.action !== 'sale.collect') return false;
+        try {
+          const detail = JSON.parse(event.detail);
+          return detail?.after?.id === sale.id && typeof detail.context?.reference === 'string' &&
+            transactionKey(detail.context.reference) === key;
+        } catch { return false; }
+      })) fail('This payment reference is already recorded on this invoice. Use a different reference for a new instalment.');
       if (amount > sale.total - sale.received) fail('The collection exceeds the buyer’s remaining balance.');
       const before = clone(sale); sale.received = sumMoney([sale.received, amount]); audit(before, sale, { amount, reference, date: collectionDate }); break;
     }
     case 'production.save': {
       const old = existing(next.production, payload.id, 'Production record');
-      const entry = { id: old?.id ?? id('production'), date: actualDate(payload.date, today, 'Production date'), crop: crop(payload.crop) as 'tea' | 'coffee' | 'hass', block: text(payload.block, 'Block', false, 120), quantity: numeric(payload.quantity, 'Production quantity'), unit: text(payload.unit, 'Quantity unit', true, 40), grade: text(payload.grade, 'Grade', false, 100), notes: text(payload.notes, 'Production notes', false, 2000) };
-      put(next.production, entry); audit(old, entry); break;
+      const workDate = actualDate(payload.date, today, 'Production date');
+      assertWorkDate(next, workDate);
+      const entry = {
+        id: old?.id ?? id('production'), date: workDate, crop: crop(payload.crop) as 'tea' | 'coffee' | 'hass',
+        block: text(payload.block, 'Block', true, 120), quantity: numeric(payload.quantity, 'Production quantity', 3, true),
+        unit: text(payload.unit, 'Quantity unit', true, 40), grade: text(payload.grade, 'Grade', false, 100),
+        notes: text(payload.notes, 'Production notes', false, 2000),
+      };
+      checkProduction(next, entry);
+      put(next.production, entry);
+      if (old) checkStockChange(state, next);
+      audit(old, entry); break;
     }
     case 'member.save': {
       if (!actor.isOwner) fail('Only the estate owner can manage accounts.');

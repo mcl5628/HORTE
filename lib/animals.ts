@@ -1,3 +1,4 @@
+import { stockEntries } from './livestock-ledger';
 import type { LivestockEntry } from './livestock';
 import { addDays } from './format';
 
@@ -49,7 +50,7 @@ export const productive = (stage: Stage) => stage === 'milking' || stage === 'la
 
 export function animalRegister(entries: LivestockEntry[], date = '9999-12-31') {
   const animals = new Map<string, Animal>();
-  const approved = entries.filter(e => e.status === 'approved' && e.date <= date);
+  const approved = stockEntries(entries).filter(e => e.status === 'approved' && e.date <= date);
   for (const e of approved) {
     if (e.profile) animals.set(e.id, { ...e.profile, id: e.id, date: e.date, description: e.note });
   }
@@ -70,6 +71,7 @@ export function animalRegister(entries: LivestockEntry[], date = '9999-12-31') {
 // Registered stock leaves a sale picker as soon as it is committed, even
 // while the manager is still reviewing the outgoing movement.
 export function saleAnimals(entries: LivestockEntry[], species: Species, date: string) {
+  entries = stockEntries(entries);
   const animals = animalRegister(entries, date).filter(a => a.species === species && a.count > 0);
   const byId = new Map(animals.map(a => [a.id, a]));
   for (const e of entries) {
@@ -80,12 +82,16 @@ export function saleAnimals(entries: LivestockEntry[], species: Species, date: s
     else if (exitStock(e)) animal.count -= e.quantity!;
     else if (e.profile) animal.count -= e.profile.count;
   }
+  for (const a of animals) {
+    if (a.count > 0 && laterActivity(entries.filter(e => e.animalId === a.id && e.status !== 'rejected'), date)) a.count--;
+  }
   return animals.filter(a => a.count > 0);
 }
 
 // Existing anonymous headcounts form a separate pool. Assigning a profile
 // consumes that pool without adding to physical stock a second time.
 export function unassigned(entries: LivestockEntry[], species: Species, date = '9999-12-31') {
+  entries = stockEntries(entries);
   let balance = 0;
   for (const e of entries) {
     if (e.product !== species || e.status === 'rejected' || e.date > date || e.animalId) continue;
@@ -119,6 +125,23 @@ function readStage(value: unknown, species: Species) {
   return value as Stage;
 }
 
+// A later split consumes the parent batch just like a sale. Keep one animal
+// for any dated activity after the last committed withdrawal.
+function laterActivity(events: LivestockEntry[], date: string) {
+  const last = events.reduce((day, e) => (exitStock(e) || e.profile) && e.date > day ? e.date : day, date);
+  return events.some(e => e.date > last);
+}
+
+export function ageWarning(from: Stage, to: Stage) {
+  const rank = (s: Stage) => ['chick','femaleCalf','maleCalf'].includes(s) ? 0 :
+    ['pullet','heifer'].includes(s) ? 1 : 2;
+  return rank(to) < rank(from) ? 'Earlier age category (' + stages[from] + ' to ' + stages[to] + '). Verify the correction and explain why.' : '';
+}
+
+export function eggWarning(total: number, birds: number) {
+  return total > birds ? 'Check the daily count of ' + total + ' eggs from ' + birds + ' layers. Explain any extra collections.' : '';
+}
+
 export function prepareAnimal(entries: LivestockEntry[], e: LivestockEntry, p: Record<string,unknown>) {
   if (e.kind === 'register') {
     const species = p.product;
@@ -146,7 +169,9 @@ export function prepareAnimal(entries: LivestockEntry[], e: LivestockEntry, p: R
   const outgoing = exitStock(e) && (e.product === 'cattle' || e.product === 'birds');
   if (!producing && !outgoing && e.kind !== 'health' && e.kind !== 'change') return;
   if (outgoing && (!p.animalId || p.animalId === 'unassigned')) return; // Only the unassigned pool can be used.
-  const animal = animalRegister(entries, e.date).find(a => a.id === p.animalId && a.count > 0);
+  entries = stockEntries(entries);
+  const exempt = producing && p.notApplicable === true;
+  const animal = animalRegister(entries, e.date).find(a => a.id === p.animalId && (a.count > 0 || exempt));
   if (!animal) throw Error('Choose an approved, active animal or batch for this date.');
   e.animalId = animal.id;
   e.animalLabel = animalLabel(animal);
@@ -161,10 +186,23 @@ export function prepareAnimal(entries: LivestockEntry[], e: LivestockEntry, p: R
     if (!milk && session !== 'daily' && !eggIntervals.some(interval => interval === session))
       throw Error('Choose morning, afternoon or evening for this egg collection.');
     e.session = session as Session;
+    if (exempt) {
+      const exit = entries.find(i => i.animalId === animal.id && exitStock(i) && i.date === e.date && i.status === 'approved');
+      if (!milk || !exit || animal.count || e.session !== 'evening' || e.quantity !== 0 || !e.note ||
+          !entries.some(i => i.animalId === animal.id && i.date === e.date && i.session === 'morning' && i.status === 'approved'))
+        throw Error('Explain a missed evening session after an approved morning yield and same-day departure.');
+      e.departureId = exit.id;
+    }
     if (e.quantity === 0 && !e.note) throw Error('Explain zero production.');
     if (entries.some(item => item.kind === 'production' && item.status !== 'rejected' && item.animalId === animal.id &&
       item.date === e.date && (item.session === e.session || (!milk && (item.session === 'daily' || e.session === 'daily')))))
       throw Error('This production session is already recorded.');
+    if (!milk) {
+      const total = entries.reduce((n,i) => i.animalId === animal.id && i.date === e.date && i.session && i.status !== 'rejected'
+        ? n + i.quantity! : n, e.quantity!);
+      e.warning = eggWarning(total, animal.count) || undefined;
+      if (e.warning && !e.note) throw Error(e.warning);
+    }
   }
   if (e.kind === 'change') {
     const stage = readStage(p.stage, animal.species);
@@ -172,6 +210,7 @@ export function prepareAnimal(entries: LivestockEntry[], e: LivestockEntry, p: R
     const sex = fixedSex(stage);
     if (sex && ['Male','Female'].includes(animal.sex) && sex !== animal.sex) throw Error('Category conflicts with recorded sex.');
     e.stage = stage;
+    e.warning = ageWarning(animal.stage, stage) || undefined;
     if (animal.species === 'birds' && p.count !== undefined) {
       const size = count(p.count);
       if (size > animal.count) throw Error('Count exceeds this batch.');
@@ -188,6 +227,8 @@ export function prepareAnimal(entries: LivestockEntry[], e: LivestockEntry, p: R
 // Changes are effective for the whole day. Prevent backdated changes from
 // reclassifying a session or removing an animal with later activity.
 export function checkAnimals(entries: LivestockEntry[], e: LivestockEntry) {
+  entries = stockEntries(entries);
+  if (e.departureId && !entries.some(i => i.id === e.departureId)) throw Error('This departure was reversed. Reject the exemption.');
   if (!e.animalId && (e.product === 'birds' || e.product === 'cattle') && (e.profile || exitStock(e))) {
     for (const date of new Set([e.date, ...entries.filter(i => i.product === e.product && i.date > e.date).map(i => i.date)])) {
       if (unassigned(entries, e.product, date) < 0) throw Error('Insufficient unassigned stock. Select a registered animal or batch.');
@@ -213,7 +254,6 @@ export function checkAnimals(entries: LivestockEntry[], e: LivestockEntry) {
   const reserved = [e,...others].reduce((n,i) => n + (exitStock(i) ? i.quantity! : i.profile?.count || 0), 0);
   if (reserved > original.count) throw Error('Insufficient animals in this batch or ear tag already reserved.');
   if (reserved === original.count) {
-    const last = [e,...others].filter(exitStock).map(i => i.date).sort().at(-1);
-    if (last && [e,...others].some(i => i.date > last)) throw Error('An animal cannot have records after leaving the estate.');
+    if (laterActivity([e,...others], '')) throw Error('An animal cannot have records after leaving the estate.');
   }
 }

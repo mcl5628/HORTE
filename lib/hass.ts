@@ -1,6 +1,8 @@
-import { assertStockAvailable, cropMovement, TEA_INPUT_UNITS } from './tea-inputs';
+import { assertStockAvailable, cropMovement } from './tea-inputs';
 import { newId } from './id';
 import { todayKampala } from './format';
+import { assertPreviousDraftWeek } from './work-weeks';
+import { assertWorkDate } from './work-calendar';
 import type { Action, Actor, EstateState, HassEntry } from './types';
 
 export const HASS_INPUT_CATEGORIES = [
@@ -67,6 +69,28 @@ export const hassCanApprove = (actor: Actor, record: HassEntry): boolean =>
   record.recordedBy !== actor.id &&
   record.updatedBy !== actor.id;
 
+const cleanName = (value: string) => value.trim().replace(/\s+/g, ' ');
+const normalized = (value = '') => cleanName(value).toLowerCase();
+
+// One book page can cover different blocks, grades and product lots.
+// Recheck on approval as well, including pending records saved before this rule.
+function assertDistinctHassEntry(rows: HassEntry[], entry: HassEntry) {
+  const duplicate = rows.some(row => {
+    if (row.id === entry.id || row.status === 'cancelled' || row.kind !== entry.kind ||
+        row.date !== entry.date || row.quantity !== entry.quantity ||
+        normalized(row.reference) !== normalized(entry.reference) ||
+        normalized(row.block) !== normalized(entry.block)) return false;
+    if (entry.kind === 'harvest') return normalized(row.grade) === normalized(entry.grade);
+    return row.unit === entry.unit && normalized(row.item) === normalized(entry.item) &&
+      normalized(row.inputCategory) === normalized(entry.inputCategory) &&
+      normalized(row.productBatch) === normalized(entry.productBatch);
+  });
+  if (duplicate) {
+    const activity = entry.kind === 'input' ? 'application' : 'harvest';
+    fail(`Duplicate Hass ${activity}. Check the existing entry or use the separate book line for a different ${activity}.`);
+  }
+}
+
 export function hassSummary(state: EstateState, from: string, to: string) {
   const rows = (state.hassEntries || []).filter((e) => e.status === 'approved' && e.date >= from && e.date <= to);
   const inputs = rows.filter((e) => e.kind === 'input');
@@ -78,12 +102,13 @@ export function hassSummary(state: EstateState, from: string, to: string) {
   for (const key of HASS_INPUT_UNITS) inputTotals[key] = round(inputTotals[key]);
   const blocks = new Map<string, { block: string; kg: number; batches: number; fruits: number; crates: number }>();
   for (const entry of harvests) {
-    const block = blocks.get(entry.block) || { block: entry.block, kg: 0, batches: 0, fruits: 0, crates: 0 };
+    const key = normalized(entry.block);
+    const block = blocks.get(key) || { block: cleanName(entry.block), kg: 0, batches: 0, fruits: 0, crates: 0 };
     block.kg = round(block.kg + entry.quantity);
     block.batches += 1;
     block.fruits += entry.fruitCount || 0;
     block.crates += entry.crates || 0;
-    blocks.set(entry.block, block);
+    blocks.set(key, block);
   }
   return {
     rows,
@@ -120,6 +145,8 @@ export function applyHassAction(
       fail('Changing the activity type of an existing record is not allowed.');
     const workDate = asDate(payload.date);
     if (workDate > (actor.today || todayKampala())) fail('Hass activities cannot be dated in the future.');
+    assertWorkDate(state, workDate);
+    if (existing) assertPreviousDraftWeek(existing.date, workDate, now, 'This Hass draft');
     const unit = asText(payload.unit, 'Unit', true) as HassEntry['unit'];
     if (kind === 'input' ? !HASS_INPUT_UNITS.includes(unit) : unit !== 'kg')
       fail(kind === 'input' ? 'Choose a valid input unit.' : 'Hass harvests must be recorded in kilograms.');
@@ -132,7 +159,7 @@ export function applyHassAction(
       id: existing?.id || `hass_${newId()}`,
       kind,
       date: workDate,
-      block: asText(payload.block, 'Hass block', true, 120),
+      block: cleanName(asText(payload.block, 'Hass block', true, 120)),
       item: asText(payload.item, kind === 'input' ? 'Input name' : 'Harvest product', true, 120),
       quantity: asQuantity(payload.quantity, 'Hass quantity')!,
       unit,
@@ -163,6 +190,7 @@ export function applyHassAction(
       stored.stockLinked = true;
       assertStockAvailable(state, cropMovement(stored, 'hass'));
     }
+    assertDistinctHassEntry(rows, stored);
     if (existing) rows[rows.indexOf(existing)] = stored;
     else rows.push(stored);
     return { before: existing || null, after: stored };
@@ -172,7 +200,9 @@ export function applyHassAction(
   if (existing.version !== payload.version) fail('This Hass record has changed. Refresh and review it.');
   if (action.type === 'hass.approve') {
     if (!hassCanApprove(actor, existing)) fail('Only a separate manager may approve a pending Hass entry.');
+    assertWorkDate(state, existing.date);
     if (existing.kind === 'input') assertStockAvailable(state, cropMovement(existing, 'hass'));
+    assertDistinctHassEntry(rows, existing);
     const after: HassEntry = {
       ...existing,
       status: 'approved',

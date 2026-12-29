@@ -1,4 +1,5 @@
 import { EGGS_PER_TRAY } from './eggs';
+import { reversalFor } from './livestock-ledger';
 import { livestockUnits, products, type LivestockEntry } from './livestock';
 import { CROP_LABELS, type EstateState, type Sale } from './types';
 
@@ -23,11 +24,19 @@ function cropPayments(state: Source, sale: Sale) {
   return payments.reduce((sum, p) => sum + p.amount, 0) === sale.received ? payments : [];
 }
 
+export function saleReference(sale: SoldItem) {
+  const key = sale.id.replace(/^(livestock|sale)_/, '').replaceAll('-', '').toUpperCase();
+  const originalDate = 'kind' in sale ? sale.date : sale.originalDate ?? sale.date;
+  return ['HORTE', 'kind' in sale ? 'L' : 'C', originalDate.replaceAll('-', ''), key.slice(0, 16)].join('-');
+}
+
 export function salesDocument(state: Source, sale: SoldItem) {
   const livestock = 'kind' in sale;
   const payments: Payment[] = [];
   let received = 0, pending = 0, item: string, quantity: number, unit: string, price: number;
   if (livestock) {
+    if (reversalFor(state.livestockEntries ?? [], sale.id)?.status === 'approved')
+      throw new Error('A reversed invoice cannot be printed.');
     if (sale.kind !== 'sale' || sale.status !== 'approved' || !sale.product || !sale.quantity || !sale.unitPrice || !sale.total)
       throw new Error('Only an approved livestock sale can be printed.');
     const trays = sale.product === 'eggs' && sale.priceUnit === 'tray';
@@ -54,8 +63,7 @@ export function salesDocument(state: Source, sale: SoldItem) {
   const balance = total - received;
   const documentType = received > 0 ? 'Sales receipt' : 'Sales invoice';
   const status = received === 0 ? 'Unpaid' : balance > 0 ? 'Part paid' : 'Paid in full';
-  const key = sale.id.replace(/^(livestock|sale)_/, '').replaceAll('-', '').toUpperCase();
-  const reference = ['HORTE', livestock ? 'L' : 'C', sale.date.replaceAll('-', ''), key.slice(0, 16)].join('-');
+  const reference = saleReference(sale);
   return { reference, documentType, status, date: sale.date, buyer: sale.buyer, item, quantity, unit, price, total,
     received, pending, balance, payments: payments.sort((a,b) => a.date.localeCompare(b.date)),
     saleReference: livestock ? undefined : sale.reference, approvedBy: livestock ? sale.reviewedName : undefined };

@@ -20,6 +20,37 @@ function approve(state: EstateState, index: number) {
   return act(state, 'teaInput.approve', { id:entry.id, version:entry.version }, manager);
 }
 
+test('crop receipts protect repeated invoice lines, permit distinct products and lots, and recheck older drafts', () => {
+  const line = {...base,kind:'restock',date:'2026-12-11',supplier:'Agro Shop',reference:'INV-502',productBatch:'Lot 2',quantity:8};
+  let state = save(approve(save(emptyState()),0),line);
+  const duplicate = {...line,reference:' inv 502 ',supplier:' AGRO   shop ',product:'WEED CONTROL',productBatch:' lot  2 '};
+  assert.throws(()=>save(state,duplicate), /already recorded/);
+  const old = state.teaInputEntries![1];
+  state = act(state,'teaInput.return',{id:old.id,version:old.version,reason:'Check receipt'},manager);
+  const correction = {...line,id:old.id,version:state.teaInputEntries![1].version};
+  assert.throws(()=>save(state,{...correction,date:'2026-12-16'}), /original week/);
+  assert.throws(()=>save(state,duplicate), /already recorded/);
+  state = approve(save(state,correction),1);
+  assert.throws(()=>save(state,{...duplicate,quantity:12,date:'2026-12-16'}), /already recorded/);
+  assert.equal(teaStockBalances(state.teaInputEntries!,clerk.today!)[0].balance,28);
+  state = approve(save(state,{...line,productBatch:'Lot 3'}),2);
+  state = approve(save(state,{...line,product:'Different product'}),3);
+  state = approve(save(state,{...line,supplier:'Other supplier'}),4);
+  state.teaInputEntries!.push({...old,id:'older-draft',version:'v0'});
+  assert.throws(()=>approve(state,5), /already recorded/);
+});
+
+test('a cancelled receipt releases its reference and an unchanged draft can be resubmitted', () => {
+  const line = {...base,kind:'restock',reference:'Receipt-1'};
+  let state = save(approve(save(emptyState()),0),line);
+  const {id,version} = state.teaInputEntries![1];
+  state = act(state,'teaInput.cancel',{id,version,reason:'Wrong line'},clerk);
+  state = save(state,line);
+  const pending = state.teaInputEntries![2];
+  state = approve(save(state,{...line,id:pending.id,version:pending.version}),2);
+  assert.equal(teaStockBalances(state.teaInputEntries!,clerk.today!)[0].balance,40);
+});
+
 test('tea stock does not change until manager approves opening balances and applications', () => {
   let state = save(emptyState());
   assert.equal(state.teaInputEntries?.[0].status,'pending');
@@ -52,9 +83,10 @@ test('approved application requires stock on its date; backdated issues cannot p
   state = save(state,{...apply,date:'2026-12-11',quantity:1});
   state = approve(state,2);
   assert.equal(teaStockBalances(state.teaInputEntries!,'2026-12-11')[0].balance,2);
-  assert.throws(()=>save(state,{...apply,date:'2026-12-13',quantity:13,reference:'FIELD-OVERDRAW'}),/Insufficient approved tea input stock/);
-  state = save(state,{...apply,date:'2026-12-13',quantity:12,reference:'FIELD-ONE'});
-  state = save(state,{...apply,date:'2026-12-13',quantity:1,reference:'FIELD-TWO'});
+  assert.throws(()=>save(state,{...apply,date:'2026-12-13',quantity:1}),/Sunday off duty/);
+  assert.throws(()=>save(state,{...apply,date:'2026-12-14',quantity:13,reference:'FIELD-OVERDRAW'}),/Insufficient approved tea input stock/);
+  state = save(state,{...apply,date:'2026-12-14',quantity:12,reference:'FIELD-ONE'});
+  state = save(state,{...apply,date:'2026-12-14',quantity:1,reference:'FIELD-TWO'});
   state = approve(state,4);
   assert.throws(()=>approve(state,3),/Insufficient approved tea input stock/);
 });
@@ -120,6 +152,7 @@ test('return, correction, cancellation and previous-week drafts retain original 
   assert.equal(state.teaInputEntries![1].status,'returned');
   assert.equal(buildAttention(state,clerk,NOW).some(a=>a.id==='tea-input-returned'),false,'older-week drafts are managed separately');
   const returned=state.teaInputEntries![1];
+  assert.throws(()=>save(state,{...apply,date:'2026-12-16',id:returned.id,version:returned.version}),/original week/);
   assert.throws(()=>act(state,'teaInput.save',{...apply,id:first.id,version:first.version}),/changed/);
   state=save(state,{...apply,date:'2026-12-09',quantity:2,id:first.id,version:returned.version});
   assert.equal(state.teaInputEntries![1].status,'pending');
@@ -129,6 +162,61 @@ test('return, correction, cancellation and previous-week drafts retain original 
   state=act(state,'teaInput.cancel',{id:pending.id,version:pending.version,reason:'Duplicate book entry'});
   assert.equal(state.teaInputEntries![1].status,'cancelled');
   assert.equal(previousWeekDrafts(state,clerk,NOW).filter(d=>d.kind==='tea-input').length,0);
+});
+
+test('historical tea applications use the assignment and available stock on the work date', () => {
+  let state = approve(save(emptyState()), 0);
+  state = approve(save(state,{...base, kind:'assignment', fields:['coffee'], date:'2026-12-15'}),1);
+  assert.throws(()=>save(state,{...apply,date:'2026-12-16'}), /Insufficient approved tea/);
+  state = approve(save(state,{...apply,date:'2026-12-14'}),2);
+  assert.equal(teaStockBalances(state.teaInputEntries!, '2026-12-16')[0].balance,16.25);
+  const earlier = teaInputSummary(state,'2026-12-14','2026-12-14','tea');
+  assert.equal(earlier.applicationCount,1);
+  assert.equal(teaInputSummary(state,'2026-12-15','2026-12-16','tea').applicationCount,0);
+});
+
+test('identical book entries need a reason and separate approval in either order', () => {
+  const first = save(approve(save(emptyState()),0), apply);
+  const repeat = {...apply, product:'  WEED  control ', block:'Tea   block a', reference:' field-010 '};
+  assert.throws(()=>save(first,repeat),/Reason for repeating/);
+  assert.throws(()=>save(first,{...repeat, repeatReason:'  '}),/Reason for repeating/);
+  const both = save(first,{...repeat,repeatReason:'Second application in the afternoon'});
+  assert.throws(()=>approve(both,2),/confirm/);
+  assert.throws(()=>approve(both,1),/confirm/);
+  for (const order of [[1,2],[2,1]]) {
+    let state = both;
+    for (const index of order) {
+      const {id,version} = state.teaInputEntries![index];
+      state = act(state,'teaInput.approve',{id,version,confirmRepeat:true},manager);
+      assert.equal(state.teaInputEntries![index].repeatConfirmed,true);
+      assert.throws(()=>act(state,'teaInput.approve',{id,version,confirmRepeat:true},manager),/changed/);
+    }
+    assert.equal(state.teaInputEntries![2].repeatReason,'Second application in the afternoon');
+    assert.equal(teaStockBalances(state.teaInputEntries!,clerk.today!)[0].balance,12.5);
+  }
+});
+
+test('editing one entry, separate blocks, distinct references and cancelled applications do not create false repeats', () => {
+  let state = save(approve(save(emptyState()),0),apply);
+  const {id,version} = state.teaInputEntries![1];
+  state = save(state,{...apply,id,version,notes:'Clarification'});
+  state = save(state,{...apply,block:'Tea Block B'});
+  state = save(state,{...apply,reference:'FIELD-011'});
+  state = act(state,'teaInput.cancel',{id,version:state.teaInputEntries![1].version,reason:'Replaced'});
+  state = approve(save(state,apply),4);
+  assert.equal(state.teaInputEntries![4].repeatConfirmed,undefined);
+  assert.equal(teaStockBalances(state.teaInputEntries!,clerk.today!)[0].balance,16.25);
+});
+
+test('older unexplained duplicate records require correction before approval', () => {
+  let state = save(approve(save(emptyState()),0),apply);
+  const old = {...state.teaInputEntries![1],id:'old-copy',version:'old-version'};
+  state.teaInputEntries!.push(old);
+  assert.throws(()=>act(state,'teaInput.approve',{id:old.id,version:old.version,confirmRepeat:true},manager),/explanation/);
+  state = act(state,'teaInput.return',{id:old.id,version:old.version,reason:'Check for repeat'},manager);
+  assert.throws(()=>save(state,{...apply,id:old.id,version:state.teaInputEntries![2].version}),/Reason for repeating/);
+  state = save(state,{...apply,id:old.id,version:state.teaInputEntries![2].version,block:'Tea Block B'});
+  assert.equal(approve(state,2).teaInputEntries![2].status,'approved');
 });
 
 test('invalid quantities, categories, units, dates, blank source and optional numbers are rejected', () => {

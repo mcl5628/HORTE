@@ -133,6 +133,26 @@ test('factory receipt becomes actionable next calendar day including Sunday, wit
   assert.equal(alerts(state, clerk, '2026-12-13', '08:00:00').some(item => item.id === 'factory-receipts'), false);
 });
 
+test('grouped alerts flag new invoices even when the number awaiting approval stays the same', () => {
+  const state = emptyState();
+  const pending = (...ids: string[]) => {
+    state.expenses = ids.map(id => ({ id, date: WEEK, crop: 'shared', category: 'other', asset: '', supplier: 'Supplier', description: 'Expense', amount: 10, paid: 0, reference: id, recordedBy: clerk.id }));
+    const current = alerts(state, manager).filter(item => item.id === 'expense-approval');
+    assert.equal(current[0]?.count, ids.length);
+    return { current, drafts: [], balances: [] };
+  };
+  const first = notificationState(pending('A', 'B'), {}, 'current');
+  assert.equal(notificationState(pending('B', 'A'), first.seen).unread.size, 0);
+  assert.equal(notificationState(pending('B'), first.seen).unread.size, 0);
+  const replacement = pending('B', 'C');
+  const next = notificationState(replacement, first.seen);
+  assert.deepEqual([...next.unread], ['current']);
+  assert.deepEqual([...notificationState(replacement, next.seen, 'drafts').unread], ['current']);
+  const reviewed = notificationState(replacement, next.seen, 'current');
+  assert.equal(notificationState(replacement, reviewed.seen).unread.size, 0);
+  assert.deepEqual([...notificationState(pending('A', 'C'), reviewed.seen).unread], ['current']);
+});
+
 test('food and expense reminders require the right role and independent approval identity', () => {
   const state = emptyState();
   state.foodEntries = [food(), food({ id: 'self', recordedBy: manager.id }), food({ id: 'edited', updatedBy: manager.id }), food({ id: 'returned', status: 'returned' })];

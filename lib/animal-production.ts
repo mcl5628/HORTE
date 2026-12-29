@@ -1,3 +1,4 @@
+import { stockEntries } from './livestock-ledger';
 import type { LivestockEntry } from './livestock';
 import { animalRegister, eggIntervals, productive, type Species, type Session } from './animals';
 import { addDays } from './format';
@@ -5,7 +6,7 @@ import { addDays } from './format';
 type Sessions = Partial<Record<Session, LivestockEntry>>;
 export function sessionIndex(entries: LivestockEntry[]) {
   const byDay = new Map<string, Sessions>();
-  for (const e of entries) {
+  for (const e of stockEntries(entries)) {
     if (!e.session || e.status === 'rejected') continue;
     const key = e.date + '/' + e.animalId;
     const row = byDay.get(key) || {};
@@ -15,7 +16,7 @@ export function sessionIndex(entries: LivestockEntry[]) {
   return (date: string, id: string): Sessions => byDay.get(date + '/' + id) || {};
 }
 export function approvedValue(e?: LivestockEntry) {
-  return e?.status === 'approved' ? e.quantity! : null;
+  return e?.status === 'approved' && !e.departureId ? e.quantity! : null;
 }
 export function dayTotal(row: Sessions, species: Species) {
   if (species === 'birds') {
@@ -24,6 +25,7 @@ export function dayTotal(row: Sessions, species: Species) {
     return counts.length ? counts.reduce((sum, count) => sum + count, 0) : null;
   }
   const am = approvedValue(row.morning), pm = approvedValue(row.evening);
+  if (row.evening?.departureId && row.evening.status === 'approved') return am;
   return am == null || pm == null ? null : Math.round((am + pm) * 1000) / 1000;
 }
 export function curveData(entries: LivestockEntry[], species: Species, start: string, end: string) {

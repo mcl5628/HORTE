@@ -109,6 +109,22 @@ export function AttentionCenter({ actor, busy, onNavigate, onSidebarChange, mobi
   }, [allowed, scope, actor, refresh]);
 
   const current = packet?.scope === scope ? packet : null;
+  // Refresh at the estate deadline so follow-up work appears without waiting for the next poll.
+  useEffect(() => {
+    if (!allowed || !current) return;
+    const serverNow = current.checkedAt + current.offset;
+    const deadlines = current.items
+      .filter(item => item.dueAt && item.dueAt === item.expiresAt)
+      .map(item => Date.parse(item.dueAt!))
+      .filter(deadline => deadline > serverNow);
+    if (!deadlines.length) return;
+    const delay = Math.min(...deadlines) - (Date.now() + current.offset);
+    const timer = window.setTimeout(() => {
+      setTick(Date.now());
+      setRefresh(value => value + 1);
+    }, Math.max(0, delay));
+    return () => window.clearTimeout(timer);
+  }, [allowed, current]);
   const now = tick + (current?.offset || 0);
   const visible = useMemo(() => (current?.items || []).filter(item => attentionVisible(item, now)), [current, now]);
   const drafts = current?.drafts || [];

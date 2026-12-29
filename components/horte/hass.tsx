@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import type { HassEntry, PageProps } from '@/lib/types';
 import { HASS_GRADES, HASS_INPUT_UNITS, hassCanApprove, hassCanRecord, hassSummary } from '@/lib/hass';
-import { addDays, exportCSV, prettyDate, todayKampala } from '@/lib/format';
+import { addDays, exportCSV, mondayOf, prettyDate, todayKampala } from '@/lib/format';
 import { Badge, Button, Empty, Field, Help, Input, Modal, PageHeading, Panel, Select, Stat } from './ui';
 
 const activityLabels: Record<HassEntry['kind'], string> = { input: 'Farm input', harvest: 'Avocado harvest' };
@@ -98,6 +98,8 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
     ? { from: initialRecordWeek, to: addDays(initialRecordWeek, 6) < today ? addDays(initialRecordWeek, 6) : today }
     : { from: `${today.slice(0, 7)}-01`, to: today });
   const [draftRange, setDraftRange] = useState(range);
+  const validRange = !!draftRange.from && !!draftRange.to && draftRange.from <= draftRange.to && draftRange.to <= today;
+  const showReport = validRange && draftRange.from === range.from && draftRange.to === range.to;
   const report = useMemo(() => hassSummary(state, range.from, range.to), [state, range]);
 
   useEffect(() => {
@@ -109,15 +111,16 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
     }
   }, [recordId, entries]);
 
+  const query = search.trim().replace(/\s+/g, ' ').toLowerCase();
   const all = entries
     .filter(
       (e) =>
         (filterKind === 'all' || e.kind === filterKind) && (filterStatus === 'all' || e.status === filterStatus),
     )
     .filter((e) =>
-      `${e.date} ${e.block} ${e.item} ${e.reference} ${e.grade || ''} ${e.inputCategory || ''} ${e.notes || ''}`
-        .toLowerCase()
-        .includes(search.trim().toLowerCase()),
+      [e.id, e.date, e.block, e.item, e.reference, e.grade, e.inputCategory, e.productBatch,
+        e.supplier, e.applicationMethod, e.variety, e.destination, e.notes]
+        .join(' ').replace(/\s+/g, ' ').toLowerCase().includes(query),
     )
     .sort((a, b) => b.date.localeCompare(a.date) || b.recordedAt.localeCompare(a.recordedAt));
   const awaiting = entries.filter((e) => e.status === 'pending').length;
@@ -165,6 +168,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
     setReview(entry);
   }
   function exportReport() {
+    if (!showReport) return;
     exportCSV(`horte-hass-${range.from}-to-${range.to}.csv`, [
       [
         'Date',
@@ -179,12 +183,16 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
         'Supplier / destination',
         'Area (acres)',
         'Source reference',
-        'Batch ID',
+        'Record ID',
+        'Harvest batch ID',
+        'Product lot',
+        'Application method',
+        'Variety',
         'Recorded by',
         'Approved by',
         'Notes',
       ],
-      ...report.rows
+      ...report.rows.slice()
         .sort((a, b) => a.date.localeCompare(b.date))
         .map((e) => [
           e.date,
@@ -200,6 +208,10 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
           e.areaAcres ?? '',
           e.reference,
           e.id,
+          e.kind === 'harvest' ? e.id : '',
+          e.productBatch || '',
+          e.applicationMethod || '',
+          e.variety || '',
           e.recordedByName,
           e.approvedByName || '',
           e.notes || '',
@@ -207,6 +219,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
     ]);
   }
   const editing = editor && editor !== 'new' ? editor : null;
+  const earlierWeek = editing && editing.date < mondayOf(today) ? mondayOf(editing.date) : undefined;
   const selectedInputs = HASS_INPUT_UNITS.filter((u) => report.inputTotals[u] > 0);
 
   return (
@@ -223,7 +236,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
         )}
       </PageHeading>
 
-      <div className="stat-grid">
+      {showReport && <div className="stat-grid">
         <Stat
           label="Approved harvest"
           value={
@@ -231,7 +244,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
               {qty(report.harvestedKg)} <small>kg</small>
             </>
           }
-          note={`${report.harvestBatches} batches this period`}
+          note={`${report.harvestBatches} ${report.harvestBatches === 1 ? 'batch' : 'batches'} this period`}
           icon={<Sprout size={18} />}
         />
         <Stat
@@ -252,7 +265,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
           note="All dates · pending activities"
           icon={<ShieldCheck size={18} />}
         />
-      </div>
+      </div>}
 
       <Panel>
         <div className="stack">
@@ -279,7 +292,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
         <div className="stack">
           <div className="section-heading">
             <h2>Hass activity report</h2>
-            <span className="muted">Approved entries only · selected dates</span>
+            <span className="muted">{showReport ? `Approved activity · ${prettyDate(range.from)} – ${prettyDate(range.to)}` : 'Choose the reporting period'}</span>
           </div>
           <div className="form-grid">
             <Field label="From">
@@ -294,6 +307,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
               <Input
                 type="date"
                 value={draftRange.to}
+                min={draftRange.from || undefined}
                 max={today}
                 onChange={(e) => setDraftRange((p) => ({ ...p, to: e.target.value }))}
               />
@@ -303,18 +317,18 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
             <Button
               type="button"
               variant="secondary"
-              disabled={
-                !draftRange.from || !draftRange.to || draftRange.from > draftRange.to || draftRange.to > today
-              }
+              disabled={!validRange}
               onClick={() => setRange({ ...draftRange })}
             >
               <CalendarDays size={16} /> Generate report
             </Button>
-            <Button type="button" variant="secondary" onClick={exportReport}>
+            <Button type="button" variant="secondary" disabled={!showReport} onClick={exportReport}>
               <Download size={16} /> Export approved CSV
             </Button>
           </div>
-          <div className="hass-summary-strip">
+          {!validRange ? <Help tone="warning">Choose a valid date range ending today or earlier.</Help>
+            : !showReport ? <Help>Choose Generate report to apply the dates before exporting.</Help>
+            : <div className="hass-summary-strip">
             <div>
               <span>Harvested weight</span>
               <strong>{qty(report.harvestedKg)} kg</strong>
@@ -331,8 +345,8 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
               <span>Source entries</span>
               <strong>{report.rows.length} approved</strong>
             </div>
-          </div>
-          {report.blocks.length > 0 && (
+          </div>}
+          {showReport && report.blocks.length > 0 && (
             <div className="hass-block-report">
               <h3>Harvest by block</h3>
               <div className="table-wrap">
@@ -400,7 +414,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
           </div>
           <Input
             aria-label="Search Hass records"
-            placeholder="Search block, product, source reference or grade"
+            placeholder="Search batch ID, lot, block, product, reference or grade"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -445,7 +459,8 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
                         ? ` · ${entry.grade || 'Ungraded'}`
                         : ` · ${entry.inputCategory || 'Input'}`}
                     </p>
-                    <small className="muted">Batch: {entry.id}</small>
+                    <small className="muted">{entry.kind === 'harvest' ? 'Harvest batch' : 'Record ID'} · {entry.id}</small>
+                    {entry.productBatch && <small className="muted">Product lot · {entry.productBatch}</small>}
                     {entry.status === 'returned' && entry.reviewNote && (
                       <small className="hass-return-note">Returned: {entry.reviewNote}</small>
                     )}
@@ -494,11 +509,12 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
                 <option value="harvest">Avocado harvest</option>
               </Select>
             </Field>
-            <Field label="Activity date">
+            <Field label="Activity date" hint={earlierWeek ? `Keep corrections in the week of ${prettyDate(earlierWeek)}.` : undefined}>
               <Input
                 required
                 type="date"
-                max={today}
+                min={earlierWeek}
+                max={earlierWeek ? addDays(earlierWeek, 5) : today}
                 value={form.date}
                 onChange={(e) => update('date', e.target.value)}
               />
@@ -550,7 +566,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
             <Field label="Unit">
               <Input readOnly value={form.unit} />
             </Field>
-            <Field label="Source-book / voucher reference">
+            <Field label="Source-book / voucher reference" hint="Give each separate load or application its own book line.">
               <Input
                 required
                 maxLength={150}
@@ -696,12 +712,14 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
               · {prettyDate(review.date)} · {review.block}
             </p>
             <p>
-              <strong>Source:</strong> {review.reference} · <strong>Batch ID:</strong> {review.id}
+              <strong>Source</strong> {review.reference} · <strong>{review.kind === 'harvest' ? 'Harvest batch' : 'Record ID'}</strong> {review.id}
             </p>
             {review.kind === 'input' ? (
               <>
                 <Help>
-                  {review.stockLinked
+                  {review.status === 'cancelled' ? 'Cancelled. No stock deducted.'
+                    : review.status === 'returned' ? 'Returned for correction. No stock deducted.'
+                    : review.stockLinked
                     ? review.status === 'approved'
                       ? 'Deducted from Store.'
                       : 'This quantity leaves the shared store on approval.'
@@ -755,10 +773,10 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
                 <strong>Notes:</strong> {review.notes}
               </p>
             )}
-            {review.reviewNote && <Help>Review note: {review.reviewNote}</Help>}
+            {review.reviewNote && <Help>{review.status === 'cancelled' ? 'Cancellation reason' : 'Correction requested'} · {review.reviewNote}</Help>}
             <p className="muted">
               Recorded by {review.recordedByName}
-              {review.approvedAt ? ` · Approved by ${review.approvedByName}` : ' · Awaiting approval'}.
+              {review.status === 'approved' ? ` · Approved by ${review.approvedByName || 'manager'}` : ` · ${statusLabels[review.status]}`}.
             </p>
             {(manager && hassCanApprove(actor, review)) ||
             (canEdit && ['pending', 'returned'].includes(review.status)) ? (

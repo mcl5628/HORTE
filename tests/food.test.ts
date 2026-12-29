@@ -27,6 +27,27 @@ function approved(state = emptyState(), data: Partial<FoodEntry> & Record<string
 }
 function balance(state: EstateState, item: FoodItem = 'beans') { return foodBalances(state, '2026-12-12').find(row => row.item === item)!; }
 
+test('food: duplicate receipts and kitchen issues fail on save and approval', () => {
+  const receipt = {source:'Mill invoice 10',supplier:'Mill',quantityKg:2};
+  const pending = save(emptyState(),receipt);
+  assert.throws(()=>save(pending,{...receipt,source:'MILL  invoice 10',supplier:'mill'}), /Duplicate/);
+  const received = approve(pending);
+  assert.throws(()=>save(received,receipt), /Duplicate/);
+  assert.doesNotThrow(()=>save(received,{...receipt,item:'salt'}));
+  assert.doesNotThrow(()=>save(received,{...receipt,source:'Mill invoice 11'}));
+  const lunch = {kind:'usage' as const,quantityKg:1,source:'Kitchen 13',meal:'Lunch',recipient:'Kitchen'};
+  const issued = approved(received,lunch);
+  assert.throws(()=>save(issued,lunch), /Duplicate/);
+  assert.doesNotThrow(()=>save(issued,{...lunch,meal:'Supper'}));
+  const old = save(issued,{...lunch,source:'Another page'});
+  last(old).source=lunch.source;
+  assert.throws(()=>approve(old), /Duplicate/);
+  assert.equal(balance(old).balanceKg,1);
+  const cancelled=act(pending,'food.cancel',{id:last(pending).id,expectedVersion:last(pending).version,reason:'Wrong receipt'},clerk);
+  assert.doesNotThrow(()=>save(cancelled,receipt));
+  assert.throws(()=>save(issued,{...lunch,date:'2026-12-06'}), /Sunday/);
+});
+
 test('food: approved movements alone determine balances; pending records remain visible separately', () => {
   let state = save(emptyState(), { kind: 'opening', quantityKg: 20 });
   assert.equal(balance(state).balanceKg, 0);

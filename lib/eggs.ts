@@ -1,4 +1,5 @@
 import { mondayOf, number } from './format';
+import { stockEntries } from './livestock-ledger';
 import type { LivestockEntry } from './livestock';
 
 export const EGGS_PER_TRAY = 30;
@@ -26,7 +27,7 @@ export function eggLabel(count: number) {
 export function eggStockThrough(entries: LivestockEntry[], day: string) {
   const start = mondayOf(day);
   let carried = 0, opening = 0, collected = 0, sold = 0, used = 0, lost = 0;
-  for (const e of entries) {
+  for (const e of stockEntries(entries)) {
     if (e.product !== 'eggs' || e.status !== 'approved' || !e.quantity || e.date > day) continue;
     if (e.date < start) {
       carried += ['sale', 'use', 'loss'].includes(e.kind) ? -e.quantity : e.quantity;

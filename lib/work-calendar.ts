@@ -25,6 +25,11 @@ export function closure(state: EstateState, date: string): string | undefined {
   return day && day !== 'work' ? dayLabels[day] : undefined;
 }
 
+export function assertWorkDate(state: EstateState, date: string) {
+  const reason = closure(state, date);
+  if (reason) throw new Error(`${reason} on ${date}. Check the work calendar before recording work.`);
+}
+
 export function nextWorkDate(state: EstateState, from: string) {
   let date = from;
   while (closure(state, date)) date = addDays(date, 1);
@@ -35,6 +40,16 @@ export function nextWorkDate(state: EstateState, from: string) {
 export function calendarConflict(state: EstateState, start: string, calendar: WorkCalendar) {
   const { dates, working, paymentDate } = calendarSchedule(start, calendar);
   const blocked = new Set(dates.filter(date => !working.includes(date)));
+  const activeWork = (entry: { date: string; status: string }) =>
+    entry.status !== 'cancelled' && blocked.has(entry.date);
+  const coffee = state.coffeeEntries?.find(activeWork);
+  if (coffee) return `Keep ${coffee.date} open. It already has a coffee ${coffee.kind} record.`;
+  const hass = state.hassEntries?.find(activeWork);
+  if (hass) return `Keep ${hass.date} open. It already has a Hass ${hass.kind} record.`;
+  const application = state.teaInputEntries?.find(entry => entry.kind === 'application' && activeWork(entry));
+  if (application) return `Keep ${application.date} open. It already has a tea input application.`;
+  const production = state.production?.find(entry => blocked.has(entry.date));
+  if (production) return `Keep ${production.date} open. It already has a ${production.crop} production record.`;
   const recorded = [
     ...state.attendance, ...state.weighings, ...state.deliveries,
     ...(state.morningPluckerMarks ?? []), ...(state.morningPluckerReports ?? []),

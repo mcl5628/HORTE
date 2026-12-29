@@ -53,7 +53,8 @@ function download(report: Reconciliation, weekStart: string) {
     ['Cash already applied', cashApplied], ['Wage funding requested', wageRequest], ['Expenses requested separately', expenses],
     ['Supplementary wages requested', report.supplement?.previouslyRequested ?? 0],
     ['Additional funding required', report.supplement?.amount ?? null],
-    ['Mobile Money confirmed', report.mobile.confirmed], ['Wages in Mobile Money', report.mobile.balance],
+    ['Mobile Money funding confirmed', report.mobile.confirmed], ['Withdrawal allowances confirmed', report.mobile.confirmedCharges],
+    ['Total credited to manager', report.mobile.confirmed + report.mobile.confirmedCharges], ['Wages in Mobile Money', report.mobile.balance],
     ['Wage cash received', cash.received], ['Returned', cash.returned], ['Paid to workers', cash.paid],
     ['Cash on hand', cash.expected], ['Unpaid wages', cash.owed], ['Cash after unpaid wages', cashBalance],
     [], ['Date', 'Team', 'Basis', 'Unit', 'Planned units', 'Recorded units', 'Planned UGX', 'Recorded UGX', 'Approved less planned UGX', 'Status'],
@@ -124,6 +125,7 @@ export function PayrollReconciliation({ report, weekStart, open, send, busy }: {
       <Panel className="panel-pad">
         <h2>Physical wage cash</h2>
         {!!report.mobile.confirmed && <div className="summary-row">Wages still in Mobile Money<strong>{money(report.mobile.balance)}</strong></div>}
+        {!!report.mobile.confirmedCharges && <div className="summary-row">Withdrawal allowances confirmed<strong>{money(report.mobile.confirmedCharges)}</strong></div>}
         <div className="summary-row">Received<strong>{money(cash.received)}</strong></div>
         <div className="summary-row">Returned<strong>{money(cash.returned)}</strong></div>
         <div className="summary-row">Paid to workers<strong>{money(cash.paid)}</strong></div>

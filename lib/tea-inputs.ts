@@ -1,5 +1,8 @@
 import { newId } from './id';
 import { todayKampala } from './format';
+import { assertWorkDate } from './work-calendar';
+import { assertPreviousDraftWeek } from './work-weeks';
+import { transactionKey } from './mobile-money';
 import type { Action, Actor, EstateState, TeaInputEntry, Crop, CoffeeEntry, HassEntry } from './types';
 
 export const TEA_INPUT_CATEGORIES = [
@@ -53,6 +56,52 @@ export function teaStockKey(entry: Pick<TeaInputEntry, 'category' | 'product' | 
     entry.unit,
   ]);
 }
+
+type TeaApplication = Pick<TeaInputEntry, 'kind' | 'field' | 'date' | 'category' | 'product' | 'unit' | 'quantity' | 'block' | 'reference'>;
+const normalized = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
+
+type ReceiptLine = Pick<TeaInputEntry, 'kind' | 'category' | 'product' | 'unit' | 'supplier' | 'reference' | 'productBatch'>;
+
+// A receipt can cover several products or batches. Editing the quantity or date
+// on an existing line must not turn the same invoice line into another delivery.
+export function duplicateRestock(entries: TeaInputEntry[], line: ReceiptLine, excludeId?: string) {
+  if (line.kind !== 'restock' || !line.product || !line.reference.trim()) return;
+  const ref = transactionKey(line.reference);
+  const supplier = normalized(line.supplier ?? '');
+  const batch = normalized(line.productBatch ?? '');
+  const key = teaStockKey(line);
+  return entries.find(other =>
+    other.kind === 'restock' && other.id !== excludeId && other.status !== 'cancelled' &&
+    transactionKey(other.reference) === ref && normalized(other.supplier ?? '') === supplier &&
+    normalized(other.productBatch ?? '') === batch && teaStockKey(other) === key
+  );
+}
+
+function checkRestock(entries: TeaInputEntry[], entry: TeaInputEntry) {
+  if (entry.kind !== 'restock') return;
+  if (!transactionKey(entry.reference)) fail('Enter a stock receipt reference.');
+  if (duplicateRestock(entries, entry, entry.id))
+    fail('This product and batch are already recorded on this supplier receipt. Check the existing stock receipt.');
+}
+
+export function matchingTeaApplications(entries: TeaInputEntry[], candidate: TeaApplication, excludeId?: string) {
+  if (candidate.kind !== 'application' || (candidate.field && candidate.field !== 'tea')) return [];
+  const key = teaStockKey(candidate);
+  return entries.filter(e =>
+    e.id !== excludeId && e.kind === 'application' && e.status !== 'cancelled' &&
+    e.date === candidate.date && e.quantity === candidate.quantity && teaStockKey(e) === key &&
+    normalized(e.block) === normalized(candidate.block) && normalized(e.reference) === normalized(candidate.reference)
+  );
+}
+
+// A documented repeat can be reviewed before the original. Only one matching entry
+// may be the original, regardless of the order in which the manager approves them.
+export function needsRepeatReason(matches: TeaInputEntry[], existing?: TeaInputEntry, candidate?: TeaApplication) {
+  if (!matches.length) return false;
+  if (!existing || existing.repeatReason || matches.some(e => !e.repeatReason)) return true;
+  return !!candidate && !matchingTeaApplications([existing], candidate).length;
+}
+
 export const teaCanRecord = (actor: Actor) =>
   actor.roles.includes('clerk') && !actor.roles.includes('manager') && !actor.roles.includes('director');
 export const teaCanApprove = (actor: Actor, entry: TeaInputEntry) =>
@@ -218,7 +267,7 @@ export function teaInputSummary(state: EstateState, from: string, to: string, fi
     item.applications++;
     usage.set(key, item);
     const field = entry.field || 'tea';
-    const blockKey = JSON.stringify([field, entry.block.trim().toLowerCase()]);
+    const blockKey = JSON.stringify([field, normalized(entry.block)]);
     const block = blocks.get(blockKey) || {
       field,
       block: entry.block,
@@ -272,6 +321,8 @@ export function applyTeaInputAction(
     if (!TEA_INPUT_UNITS.includes(unit)) fail('Choose a valid tea input unit.');
     const date = asDate(payload.date);
     if (date > (actor.today || todayKampala())) fail('Input activities cannot be recorded in the future.');
+    if (existing) assertPreviousDraftWeek(existing.date, date, now, 'This crop input entry');
+    if (kind === 'application') assertWorkDate(state, date);
     const product = asText(payload.product, 'Product name', true, 120);
     const block = kind === 'application' ? asText(payload.block, 'Tea block', true, 120) : '';
     if (
@@ -336,7 +387,12 @@ export function applyTeaInputAction(
     if (kind === 'application') {
       if (payload.field && payload.field !== 'tea') fail('Save this application through its own crop activity.');
       assertStockAvailable(state, stored);
+      const matches = matchingTeaApplications(entries, stored, existing?.id);
+      if (needsRepeatReason(matches, existing, stored)) {
+        stored.repeatReason = asText(payload.repeatReason ?? '', 'Reason for repeating this tea application', true, 500);
+      }
     }
+    checkRestock(entries, stored);
     if (existing) entries[entries.indexOf(existing)] = stored;
     else entries.push(stored);
     return { before: existing || null, after: stored };
@@ -345,7 +401,18 @@ export function applyTeaInputAction(
   if (existing.version !== payload.version) fail('This input entry has changed. Refresh and review it.');
   if (action.type === 'teaInput.approve') {
     if (!teaCanApprove(actor, existing)) fail('Only a separate manager may approve a pending input entry.');
-    if (existing.kind === 'application') assertStockAvailable(state, existing);
+    checkRestock(entries, existing);
+    let repeatConfirmed = false;
+    if (existing.kind === 'application') {
+      assertWorkDate(state, existing.date);
+      assertStockAvailable(state, existing);
+      const matches = matchingTeaApplications(entries, existing, existing.id);
+      if (!existing.repeatReason && needsRepeatReason(matches, existing))
+        fail('Matching tea applications need an explanation. Return one to the clerk for correction.');
+      if (matches.length && payload.confirmRepeat !== true)
+        fail('Check the matching tea applications and confirm they are separate before approving.');
+      repeatConfirmed = matches.length > 0;
+    }
     const after: TeaInputEntry = {
       ...existing,
       status: 'approved',
@@ -353,6 +420,7 @@ export function applyTeaInputAction(
       approvedAt: now.toISOString(),
       approvedBy: actor.id,
       approvedByName: actor.name,
+      ...(repeatConfirmed ? { repeatConfirmed } : {}),
     };
     if (after.fields) {
       const key = teaStockKey(after);

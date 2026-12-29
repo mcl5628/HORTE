@@ -19,12 +19,23 @@ function leaf(s: EstateState, weights: { workerId: string; kg: number }[], date 
   s.dailyPluckingReports!.push({ id: 'daily-report', date, weekStart: WEEK, deliveryId: 'd', totalKg: weights.reduce((n, w) => n + w.kg, 0), rows: weights.map(w => ({ ...w, workerNo: w.workerId, name: w.workerId })), source: 'Plucker book', createdAt: date+'T12:00:00Z', createdBy: 'clerk', createdByName: 'Clerk' });
 }
 
-test('food: 1 staff + 3 checked-in pluckers = 1 kg posho, 0.8 kg beans, 0.5 kg salt, before weighing', () => {
+test('food: beans and posho round independently, including half kilograms', () => {
+  for (const [people, beans, rounded, roundedBeans] of [[1,0,0,0],[3,0,1,0],[4,0,1,1],[7,0,2,1],[8,1,2,1],[11,1,3,1],[12,1,3,2],[14,1,4,2],[15,1,4,2],[16,2,4,2],[23,2,6,3]]) {
+    const s = state(Array.from({length:people}, (_,i) => staff(String(i))));
+    for (const person of s.people) markStaff(s,person.id,'present');
+    assert.deepEqual(calculateDailyFood(s,DATE).quantities,{beans,posho:people/4,salt:.5});
+    assert.deepEqual(calculateDailyFood(s,DATE,{posho:true}).quantities,{beans,posho:rounded,salt:.5});
+    assert.deepEqual(calculateDailyFood(s,DATE,{beans:true}).quantities,{beans:roundedBeans,posho:people/4,salt:.5});
+    assert.deepEqual(calculateDailyFood(s,DATE,{beans:true,posho:true}).quantities,{beans:roundedBeans,posho:rounded,salt:.5});
+  }
+});
+
+test('food: 1 staff + 3 checked-in pluckers = 1 kg posho, 0 kg beans, 0.5 kg salt, before weighing', () => {
   const s = state([staff('s1'), casual('p1','tea_pluckers'),casual('p2','tea_pluckers'),casual('p3','tea_pluckers'), casual('c1')]);
   markStaff(s,'s1','present');markStaff(s,'c1','present');morning(s,['p1','p2','p3']);
   const before = JSON.stringify(s), r = calculateDailyFood(s, DATE);
   assert.equal(r.staffPresent,1);assert.equal(r.pluckersPresent,3);assert.equal(r.totalPeople,4);
-  assert.deepEqual(r.quantities, {posho:1, beans:.8, salt:.5});
+  assert.deepEqual(r.quantities, {posho:1, beans:0, salt:.5});
   assert.equal(r.morningStatus, 'final');assert.equal(r.reportStatus,'pending');assert.equal(r.canPrefill,true);
   assert.equal(JSON.stringify(s),before);
 });
@@ -34,7 +45,7 @@ test('food: positive final leaf report never substitutes plucking weights for mo
   markStaff(s,'s','present');morning(s,['p1']);leaf(s,[{workerId:'p1',kg:0},{workerId:'p2',kg:28}]);
   const r=calculateDailyFood(s,DATE);
   assert.equal(r.pluckersPresent,1);assert.equal(r.totalPeople,2);
-  assert.equal(r.reportStatus,'final-plucking'); assert.deepEqual(r.quantities,{posho:.5,beans:.4,salt:.5});
+  assert.equal(r.reportStatus,'final-plucking'); assert.deepEqual(r.quantities,{posho:.5,beans:0,salt:.5});
 });
 
 test('food: final 0 kg overrides a positive morning roster and counts staff only', () => {
@@ -44,7 +55,7 @@ test('food: final 0 kg overrides a positive morning roster and counts staff only
   const r=calculateDailyFood(s,DATE);
   assert.equal(r.reportStatus,'final-zero');assert.equal(r.noPluckingOverride,true);
   assert.equal(r.staffPresent,2);assert.equal(r.pluckersPresent,0);assert.equal(r.totalPeople,2);
-  assert.deepEqual(r.quantities,{posho:.5,beans:.4,salt:.5});
+  assert.deepEqual(r.quantities,{posho:.5,beans:0,salt:.5});
 });
 
 test('food: positive afternoon leaf without morning report does not invent morning presence', () => {
@@ -83,7 +94,7 @@ test('food: absent, official-duty, inactive and unmarked staff are excluded', ()
   const s=state([staff('s1'),staff('s2'),staff('s3'),staff('s4'),staff('s5')]);
   markStaff(s,'s1','present');markStaff(s,'s2','absent');markStaff(s,'s3','official');markStaff(s,'s4','off');
   const r=calculateDailyFood(s,DATE);
-  assert.equal(r.staffPresent,1);assert.equal(r.staffNotMarked,1);assert.deepEqual(r.quantities,{posho:.25,beans:.2,salt:.5});
+  assert.equal(r.staffPresent,1);assert.equal(r.staffNotMarked,1);assert.deepEqual(r.quantities,{posho:.25,beans:0,salt:.5});
 });
 
 test('food: legacy inactive staff with historical presence still count, duplicates do not double count', () => {

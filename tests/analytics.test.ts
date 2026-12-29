@@ -2,7 +2,9 @@ import { farmReport, reportPeriod } from '../lib/farm-report';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildAnalytics, analyticsRange, previousAnalyticsRange } from '../lib/analytics';
-import { emptyState } from '../lib/domain';
+import { applyAction, emptyState } from '../lib/domain';
+import { summaryCsv } from '../lib/analytics-csv';
+import { addDays } from '../lib/format';
 import type { EstateState, Person, FoodEntry, CoffeeEntry } from '../lib/types';
 
 const MON='2026-12-07', TUE='2026-12-08', WED='2026-12-09';
@@ -43,6 +45,7 @@ function stock(): EstateState {
 test('analytics validates inclusive dates, prevents extremely long or inverted periods',()=>{
   assert.deepEqual(analyticsRange(MON,TUE),{from:MON,to:TUE,days:2});
   assert.deepEqual(previousAnalyticsRange(MON,TUE),{from:'2026-12-05',to:'2026-12-06'});
+  assert.equal(previousAnalyticsRange('1900-01-01','1900-01-02'),null);
   assert.throws(()=>analyticsRange('2026-02-30',TUE),/calendar/);
   assert.throws(()=>analyticsRange(TUE,MON),/start date/);
   assert.throws(()=>analyticsRange('2025-01-01',TUE),/366 days/);
@@ -99,6 +102,66 @@ test('analytics separates earnings from cash paid, counts cash held through as-o
   assert.equal(r.payroll.cashBalanceAllWeeks,15000);
   assert.equal(r.payroll.wagesEarned,23000,'4 casual worker-days at 5000 plus 10 kg at 300');
 });
+test('dated receipts and supplier payments stay in their cash periods, including older invoices', () => {
+  let state = stock();
+  state.sales[0].received = 0;
+  state.expenses[0].paid = 0;
+  const later = '2026-12-14', now = new Date('2026-12-16T09:00:00Z');
+  for (const [date, collection, payment] of [[TUE, 30000, 20000], [later, 10000, 60000]] as const) {
+    const actor = { id: 'c', name: 'Clerk', email: 'c@test', today: later, roles: ['clerk' as const] };
+    state = applyAction(state, { type: 'sale.collect', payload: { id:'sale', amount:collection, reference:'sale-'+date, date } }, actor, now);
+    state = applyAction(state, { type: 'expense.pay', payload: { id:'approved-exp', amount:payment, reference:'supplier-'+date, date } }, actor, now);
+  }
+  const first = buildAnalytics(state, MON, '2026-12-13', now);
+  const second = buildAnalytics(state, later, '2026-12-16', now);
+  assert.deepEqual(first.cashFlow.buyers, { inPeriod:30000, dueAtEnd:10000, undated:0 });
+  assert.deepEqual(first.cashFlow.suppliers, { inPeriod:20000, dueAtEnd:60000, undated:0 });
+  assert.deepEqual(second.cashFlow.buyers, { inPeriod:10000, dueAtEnd:0, undated:0 });
+  assert.deepEqual(second.cashFlow.suppliers, { inPeriod:60000, dueAtEnd:0, undated:0 });
+  assert.equal(second.cashFlow.byCrop.coffee, 10000);
+  assert.equal(second.sales.recordedTotal, 0);
+  assert.equal(second.expenses.approvedAmount, 0);
+  assert.deepEqual(summaryCsv(second).find(r=>r[0] === later)?.slice(13,15), [10000,60000]);
+  assert.equal(summaryCsv(first).find(r=>r[0] === 'Buyer collections in period')?.[1], 30000);
+});
+
+test('legacy amounts without trustworthy dates are not backdated or counted twice', () => {
+  const s = stock();
+  const event = { id:'a', actor:'c', actorId:'c', at:WED, action:'sale.collect',
+    detail:JSON.stringify({after:{id:'sale'},context:{date:TUE,amount:10000}}) };
+  s.audit.push(event, event, {...event,id:'old',detail:'legacy text'});
+  const first = buildAnalytics(s,MON,TUE,NOW);
+  assert.deepEqual(first.cashFlow.buyers, { inPeriod:10000,dueAtEnd:null,undated:20000 });
+  assert.deepEqual(first.cashFlow.suppliers, { inPeriod:0,dueAtEnd:null,undated:20000 });
+  assert.equal(buildAnalytics(s,MON,WED,NOW).cashFlow.buyers.dueAtEnd,10000);
+  assert.equal(summaryCsv(first).find(r=>r[0]==='Supplier balance through period end')?.[1], 'Unverified');
+});
+
+test('factory gaps, partial matching and dated payment bars agree with the daily export at every scale', () => {
+  const s = stock();
+  s.deliveries[0].allocations[0].kg = 15;
+  const a = buildAnalytics(s,MON,WED,NOW);
+  assert.deepEqual(a.series.map(row=>row.factoryKg),[9,null,null]);
+  const csv = summaryCsv(a);
+  assert.equal(csv.find(r=>r[0]===TUE)?.[2],'');
+  assert.deepEqual(csv.find(r=>r[0]===MON)?.slice(11,13),[10,5]);
+  assert.deepEqual(csv.find(r=>r[0]===TUE)?.slice(11,13),[0,2]);
+  for (const days of [7,90,365]) {
+    const b=buildAnalytics(s,addDays(WED,1-days),WED,NOW);
+    assert.equal(b.series.reduce((total,row)=>total+row.payments,0),5000);
+    assert.equal(b.series.filter(row=>row.factoryKg !== null).length,1);
+  }
+});
+
+test('coffee input quantities stay in their approved units in Analytics and CSV', () => {
+  const s=stock();
+  for (const [unit,quantity] of [['bags',4],['pieces',15]] as const)
+    s.coffeeEntries!.push({...s.coffeeEntries![2], id:unit, unit, quantity, status:'approved'});
+  const report=buildAnalytics(s,MON,WED,NOW);
+  assert.equal(report.coffee.inputCount,2);
+  assert.deepEqual(summaryCsv(report).filter(r=>r[0]==='Coffee inputs'),[['Coffee inputs',4,'bags'],['Coffee inputs',15,'pieces']]);
+});
+
 test('analytics earlier drafts remain in their original periods; projection is pure',()=>{
   const s=stock();const before=JSON.stringify(s);
   const current=buildAnalytics(s,'2026-12-14','2026-12-20',new Date('2026-12-18T06:00:00Z'));

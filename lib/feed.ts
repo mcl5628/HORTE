@@ -22,6 +22,7 @@ export interface FeedLine {
   kg: number;
   price: number;
   amount: number;
+  lot?: string;
   expiry?: string;
   reorderKg?: number;
 }
@@ -61,6 +62,51 @@ export function feedInvoiceExists(state: EstateState, supplier: string, referenc
     && normalize(supplier) === normalize(e.supplier) && ref === transactionKey(e.reference));
 }
 
+export function feedRegisterCsv(entries: FeedEntry[], expenses: EstateState['expenses']) {
+  const invoices = new Map(expenses.map(e => [e.id, e]));
+  return [
+    ['Stock date', 'Status', 'Kind', 'Feeding session', 'Supplier', 'Reference', 'Group', 'Product', 'Unit',
+      'Quantity', 'Kg per bag', 'Total kg', 'Approved change kg', 'UGX per unit', 'Line cost UGX', 'Expiry',
+      'Reorder kg', 'Recorded by', 'Reviewed by', 'Review note', 'Expense ID', 'Lot number',
+      'Supplier payment status', 'Invoice total UGX', 'Paid UGX', 'Outstanding UGX'],
+    ...entries.flatMap(e => {
+      const purchase = e.kind === 'purchase' && e.status === 'approved';
+      const expense = purchase && e.expenseId ? invoices.get(e.expenseId) : undefined;
+      const status = !purchase ? '' : !expense ? 'Expense unavailable'
+        : expense.paid === expense.amount ? 'Paid' : expense.paid > 0 ? 'Partially paid' : 'Unpaid';
+      return e.lines.map((line, index) => {
+        // Keep status on every item, but count the invoice amounts just once.
+        const invoice = index === 0 ? expense : undefined;
+        const movement = e.status === 'approved' && line.group !== 'ingredient'
+          ? (e.kind === 'feeding' ? -line.kg : line.kg) : 0;
+        return [e.date, e.status, e.kind, e.session, e.supplier, e.reference, feedHistoryLabels[line.group],
+          line.product, line.unit, line.quantity, line.kgPerBag, line.kg, movement, line.price, line.amount,
+          line.expiry, line.reorderKg, e.recordedByName, e.reviewedByName, e.reviewNote, e.expenseId, line.lot,
+          status, invoice?.amount, invoice?.paid, invoice ? invoice.amount - invoice.paid : undefined];
+      });
+    }),
+  ];
+}
+
+type StockLine = Omit<FeedLine, 'kg' | 'amount'>;
+
+export function duplicateFeedLine(kind: FeedEntry['kind'], lines: StockLine[]) {
+  if (kind === 'feeding') return;
+  const seen = new Map<string, number>();
+  for (const [index, line] of lines.entries()) {
+    if (!line.product.trim()) continue;
+    const key = JSON.stringify([
+      feedKey(line), line.unit, line.unit === 'bag' ? line.kgPerBag : null,
+      kind === 'purchase' ? line.price : null, line.expiry || '', normalize(line.lot ?? ''),
+    ]);
+    const first = seen.get(key);
+    if (first !== undefined) {
+      return `Items ${first + 1} and ${index + 1} repeat ${line.product}. Remove the duplicate or combine the quantities. For separate lots, enter their lot numbers.`;
+    }
+    seen.set(key, index);
+  }
+}
+
 export function checkFeedConflicts(state: EstateState, entry: FeedEntry) {
   if (entry.lines.some(line => !Object.hasOwn(feedGroups, line.group)))
     throw new Error('Only poultry and cattle feeds can be approved. Return this record for correction.');
@@ -80,6 +126,8 @@ export function checkFeedConflicts(state: EstateState, entry: FeedEntry) {
     remainingLots([...(state.feedEntries ?? []).filter(e => e.status === 'approved'), entry]);
     return;
   }
+  const duplicate = duplicateFeedLine(entry.kind, entry.lines);
+  if (duplicate) throw new Error(duplicate);
   if (entry.kind === 'purchase') {
     if (feedInvoiceExists(state, entry.supplier, entry.reference, entry.id) || state.expenses.some(e =>
       normalize(e.supplier) === normalize(entry.supplier) && transactionKey(e.reference) === transactionKey(entry.reference))) {
@@ -177,6 +225,6 @@ export function feedBalances(state: EstateState, day: string): FeedBalance[] {
   return [...products.values()].map(row => ({
     ...row, physicalKg: row.physicalKg / 1000, availableKg: row.availableKg / 1000,
     expiredKg: row.expiredKg / 1000, expiringKg: row.expiringKg / 1000,
-    low: row.availableKg <= (row.reorderKg ?? 0) * 1000,
+    low: row.availableKg <= Math.round((row.reorderKg ?? 0) * 1000),
   })).sort((a, b) => a.product.localeCompare(b.product));
 }

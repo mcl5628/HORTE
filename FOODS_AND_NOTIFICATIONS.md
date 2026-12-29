@@ -38,6 +38,20 @@ The three foods are **Beans, Posho and Salt**. All quantities use kilograms with
 
 There are no invented opening balances. Use **Foods → Opening count** to record the stock physically in store when the ledger begins. Record one opening count per food; a verified empty store can be entered as zero. Give the count its actual date and source-book reference. The manager approves it before it becomes available stock. An opening count must not be later than the first already-approved movement for that food. New supplies after setup use **Restock**.
 
+## Food calculator
+
+Choose the feeding date in **Foods → Food calculator**. Check the staff attendance and final morning plucker count before submitting the report.
+
+| Food | Calculation | Example for 15 people |
+| --- | --- | --- |
+| Posho | Divide the headcount by 4. Select **Round posho to the nearest whole kg** to round halves up. | 3.75 kg or 4 kg |
+| Beans | Divide the headcount by 8. Select **Round beans to the nearest whole kg** to round halves up. With it off, count only full groups of 8. | 1 kg or 2 kg |
+| Salt | Allow 0.5 kg when anyone is eating. | 0.5 kg |
+
+Both options start off for each new day. Each option updates only its own issue field. The clerk can still enter the actual quantities issued and explain any difference. The report saves the calculation and rounding choices for manager review. Only positive issues reduce stock. An approved report with all quantities at zero leaves stock unchanged.
+
+Daily reports and kitchen issues require a working day. To inspect an earlier cancellation, select the cancelled reference in the report history. **Back to daily report** opens the active report for that date.
+
 ## Restocks and daily usage
 
 ### Restock
@@ -48,7 +62,7 @@ The purchase cost is a record of the food received. It does **not** automaticall
 
 ### Daily usage
 
-Choose a food, actual usage date, quantity and source reference. Optional details include the cook or recipient, meal or purpose, people served and notes. More than one issue may be recorded on a day; approved quantities are combined in that day's usage total. Do not repeat an issue already recorded.
+Choose a food, actual usage date, quantity and source reference. Optional details include the cook or recipient, meal or purpose, people served and notes. More than one issue may be recorded on a day; approved quantities are combined in that day's usage total. HORTE checks for duplicates at entry and approval using the date, food, quantity and book reference, plus the supplier for deliveries or recipient and meal for issues. For two genuinely separate identical movements, give each its own book line reference.
 
 New forms start on the current date in Uganda. Editing an existing record retains its saved date. If a form stays open across midnight, the clerk's chosen date remains unchanged.
 
@@ -82,7 +96,7 @@ The report shows each food's:
 - Approved closing balance on the last day.
 - Recorded restock purchase costs and supporting movement counts.
 
-It also lists daily approved usage for beans, posho and salt. Days without approved usage are not labelled as confirmed zero consumption. Pending and returned entries are shown as excluded counts.
+It also lists daily approved usage for beans, posho and salt. Days without approved usage are not labelled as confirmed zero consumption. The excluded counts include individual entries and daily reports awaiting approval or correction. Each daily report counts once. If you change the dates, generate the report again to enable export and printing.
 
 **Export report** downloads a CSV containing the summary, daily totals and supporting approved entries. **Print / PDF** opens the browser's print dialog, where **Save as PDF** can be selected. The ledger also supports search, food/type/status filters, pagination and export of all matching entries, not just the displayed page.
 

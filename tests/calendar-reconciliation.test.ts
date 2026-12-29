@@ -1,15 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { requisitionPdf } from '../lib/requisition-pdf';
-import { applyAction, payrollSupplement, transferRoom, emptyState, getWeek, calculatePayroll, requisitionWindow } from '../lib/domain';
+import { applyAction, payrollSupplement, transferRoom, emptyState, getWeek, calculatePayroll, calculateCash, requisitionWindow } from '../lib/domain';
 import { calendarSchedule, closure } from '../lib/work-calendar';
+import { estateSchedule, suspensionWarnings } from '../lib/estate-settings';
 import { reconcilePayroll } from '../lib/payroll-reconciliation';
-import { mobileWages, requestTransfers, transferStatus } from '../lib/mobile-money';
+import { mobileWages, requestTransfers, transferStatus, withdrawalQuote, totalSent, totalReceived } from '../lib/mobile-money';
 import { directorDashboard } from '../lib/director-dashboard';
-import { dailyAttendance } from '../lib/daily-attendance';
+import { dailyAttendance, monthlyAttendanceCsv } from '../lib/daily-attendance';
 import { buildApprovedBalances, buildAttention } from '../lib/attention';
 import { buildAnalytics } from '../lib/analytics';
-import { overviewFunding, overviewLeaf } from '../lib/overview';
+import { overviewFunding, overviewLeaf, overviewWages } from '../lib/overview';
 import { calculateDailyFood } from '../lib/food-calculator';
 import { recruitmentOpen } from '../lib/casual-register';
 import { pluckerFirstWorkDate } from '../lib/plucker-register';
@@ -34,8 +35,79 @@ function roster() {
   return s;
 }
 const plan = { paymentDate: payday, requestLeafKg: 10, paymentLeafKg: 20 };
+test('estate settings follow the operational week including holidays, a single workday and full closure', () => {
+  const schedule = (s: EstateState) => {
+    const week = estateSchedule(s,holiday);
+    return [week.requestDate, week.paymentDate, week.working.length];
+  };
+  assert.deepEqual(schedule(base()),['2026-12-18','2026-12-19',6]);
+  assert.deepEqual(schedule(roster()),[weekStart,payday,2]);
+  const closed = Array(6).fill('closed');
+  assert.deepEqual(schedule(act(base(),'calendar.save',{days:closed},manager)),[undefined,undefined,0]);
+  closed[2]='work';
+  assert.deepEqual(schedule(act(base(),'calendar.save',{days:closed},manager)),[undefined,payday,1]);
+  const issued = fundedWeek();
+  assert.equal(estateSchedule(issued,holiday).released,true);
+  assert.deepEqual(schedule(issued),[weekStart,payday,2]);
+});
+test('attendance CSV applies the Uganda cutoff only to eligible day-paid workers on open days', () => {
+  const state = roster();
+  state.people.push({...state.people[0], id:'late', workerNo:'late', team:'hass', recruitedOn:payday},
+    {...state.people[0], id:'inactive', workerNo:'inactive', active:false});
+  const csv = (date: string, time: string) => monthlyAttendanceCsv(state,'2026-12',at(date,time)).slice(1);
+  assert.deepEqual(csv(weekStart,'07:59'), []);
+  assert.deepEqual(csv(weekStart,'08:00').map(row => row.slice(0,2)), [[weekStart,'coffee']]);
+  assert.deepEqual(csv('2026-12-20','18:00').map(row => [row[0],row[1],row[5]]),
+    [[weekStart,'coffee','no_work'],[payday,'coffee','no_work'],[payday,'late','no_work']]);
+  assert.equal(monthlyAttendanceCsv(state,'2027-01',at('2027-02-01')).length,1);
+});
+
+test('attendance CSV keeps morning check-ins and final kg independent with one row per worker and date', () => {
+  const personId = 'tea_pluckers';
+  const draft = act(roster(),'plucker.morningMark',{ personId, date:weekStart, present:true },clerk,weekStart,'09:00');
+  const submitted = act(draft,'plucker.morningReport',{ date:weekStart, source:'Book 1' },clerk,weekStart,'09:30');
+  const weigh = (s: EstateState, kg: number) => act(s,'plucker.createReport',
+    { date:weekStart, entries:[{ personId, kg }] },clerk,weekStart,'15:00');
+  function plucker(s: EstateState) {
+    const snapshot = structuredClone(s);
+    const [header,...rows] = monthlyAttendanceCsv(s,'2026-12',at(weekStart,'16:00'));
+    assert.deepEqual(s,snapshot);
+    assert.ok(rows.every(row => row.length === header.length));
+    const matches = rows.filter(row => row[1] === personId);
+    assert.equal(matches.length,1);
+    return matches[0];
+  }
+  assert.equal(plucker(draft)[6],'Draft morning register');
+  assert.equal(plucker(submitted)[11],undefined);
+  const final = weigh(submitted,10);
+  assert.deepEqual(plucker(final).slice(9,12),['present','Book 1',10]);
+  assert.equal(plucker(final)[5],'present');
+  const zero = plucker(weigh(submitted,0));
+  assert.deepEqual(zero.slice(9,12),['present','Book 1',0]);
+  const weightOnly = weigh(roster(),10);
+  const recorded = plucker(weightOnly);
+  assert.equal(recorded[5],'present','the weighing recorded work');
+  assert.equal(recorded[9],'unconfirmed','the morning roll was never submitted');
+  assert.equal(plucker({...weightOnly,attendance:[]})[5],'unconfirmed');
+});
+test('staff working in another sector are counted once without changing their home sector or wages', () => {
+  const state = act(roster(), 'attendance.save', { personId:'staff', team:'hass', date:weekStart, status:'present', source:'Book' });
+  const now = at(weekStart,'16:30');
+  const [row] = dailyAttendance(state, clerk, now).staff;
+  assert.equal(row.person.team, 'coffee');
+  assert.equal(row.actualTeam, 'hass');
+  assert.equal(row.status, 'present');
+  assert.equal(calculatePayroll(state,weekStart).some(r=>r.workerId==='staff'), false);
+  for (const active of [true,false]) {
+    state.people.find(p=>p.id==='staff')!.active = active;
+    const stats = buildAnalytics(state,weekStart,weekStart,now).workforce;
+    assert.equal(stats.staffPresentDays,1);
+    assert.equal(stats.staffUnmarkedDays,0);
+  }
+});
 const mark = (s: EstateState, date: string) => act(s, 'casual.mark', { personId: 'coffee', date, present: true }, clerk, date);
 function release(s: EstateState, estimates = plan) {
+  if (!s.members.length) s = {...s,members:[{...manager,authUserId:manager.id,active:true}]};
   s = act(s, 'requisition.submit', estimates);
   const id = getWeek(s, weekStart).requisition!.id;
   s = act(s, 'requisition.approve', { id }, manager, weekStart, '09:00');
@@ -57,6 +129,154 @@ test('calendar is manager-controlled, validates all six days, protects past week
   assert.throws(() => act(pending, 'calendar.save', { days }, manager), /open requisition/);
   assert.throws(() => act(release(s), 'calendar.save', { days }, manager), /director/);
   assert.throws(() => act(approve(s, 1, 1), 'calendar.save', { days }, manager, payday), /payroll/);
+});
+
+const harvest = { kind: 'harvest', block: 'North', quantity: 100, unit: 'kg', reference: 'FIELD-1' };
+const input = { product: 'Weed Control', category: 'Chemical', unit: 'litres', reference: 'STORE-1' };
+const application = { ...input, kind: 'application', quantity: 3.75, block: 'North', reference: 'FIELD-2',
+  applicationMethod: 'Sprayer', purpose: 'Field maintenance', areaAcres: 2 };
+const cropActions = [
+  ['coffee', { ...harvest, item: 'Coffee' }],
+  ['hass', { ...harvest, item: 'Hass avocados', grade: 'Grade A', fruitCount: 400, crates: 10, destination: 'Packing shed' }],
+  ['teaInput', application],
+] as const;
+
+test('holidays, closures and Sundays block crop work by activity date, including production and drying', () => {
+  const s = act(base(), 'calendar.save', { days }, manager);
+  const use = { kind: 'input', item: input.product, inputCategory: input.category, unit: input.unit, quantity: 1, block: 'North', reference: 'USE-1' };
+  const actions = [...cropActions, ['coffee', use], ['hass', use], ['coffee', { ...harvest, kind: 'drying' }],
+    ['production', { crop: 'coffee', quantity: 60, unit: 'kg' }]] as const;
+  for (const [date, reason] of [[holiday, /Public holiday/], ['2026-12-17', /Estate closed/], ['2026-12-20', /Sunday off duty/]] as const) {
+    for (const [source, data] of actions)
+      assert.throws(() => act(s, source + '.save', { ...data, date }, clerk, '2026-12-21'), reason);
+  }
+});
+
+test('crop entries protect work dates through review, allow cancellation and recheck stored dates at approval', () => {
+  // Store receipts and reviews are still allowed on a holiday.
+  const initial = act(base(), 'calendar.save', { days }, manager);
+  const store = act(initial, 'teaInput.save', { ...input, date: holiday, kind: 'opening', quantity: 20, reorderAt: 5 }, clerk, holiday);
+  const stock = store.teaInputEntries![0];
+  const stocked = act(store, 'teaInput.approve', { id: stock.id, version: stock.version }, manager, holiday);
+  const closed = { days: Array(6).fill('closed') };
+  act(stocked, 'calendar.save', closed, manager, holiday);
+  for (const [source, data] of cropActions) {
+    const saved = act(stocked, source + '.save', { ...data, date: payday }, clerk, payday);
+    const key = `${source}Entries` as const;
+    const { id, version } = saved[key]!.at(-1)!;
+    const edit = { id, version };
+    assert.throws(() => act(saved, source + '.save', { ...data, ...edit, date: holiday }, clerk, payday), /Public holiday/);
+    assert.throws(() => act(saved, 'calendar.save', closed, manager, payday), /Keep 2026-12-16 open/);
+    const approved = act(saved, source + '.approve', edit, manager, '2026-12-17');
+    assert.throws(() => act(approved, 'calendar.save', closed, manager, '2026-12-17'), /Keep 2026-12-16 open/);
+    const returned = act(saved, source + '.return', { ...edit, reason: 'Wrong date' }, manager, payday);
+    assert.throws(() => act(returned, 'calendar.save', closed, manager, payday), /Keep 2026-12-16 open/);
+    const cancelled = act(returned, source + '.cancel', { id, version: returned[key]!.at(-1)!.version, reason: 'Duplicate' }, clerk, payday);
+    act(cancelled, 'calendar.save', closed, manager, payday);
+    // An old pending entry may predate the calendar checks.
+    saved.weeks[0].calendar!.days[2] = 'holiday';
+    assert.throws(() => act(saved, source + '.approve', { ...edit, date: weekStart }, manager, payday), /Public holiday/);
+    act(saved, source + '.return', { ...edit, reason: 'Correct the work date' }, manager, payday);
+  }
+});
+
+test('production protects its own date while other days can still close', () => {
+  const s = act(base(), 'production.save', { crop: 'coffee', date: weekStart, block: 'C1', quantity: 60, unit: 'kg' });
+  act(s, 'calendar.save', { days }, manager);
+  assert.throws(() => act(s, 'calendar.save', { days: ['holiday', ...days.slice(1)] }, manager), /coffee production/);
+});
+
+test('analytics owes wages only during the approved payroll window in Uganda time', () => {
+  const s = approve(release(mark(roster(), weekStart)),8,22);
+  const later = '2026-12-17';
+  const earned = buildAnalytics(s,weekStart,weekStart,at(later)).payroll;
+  assert.equal(earned.wagesEarned,7400);
+  assert.deepEqual([earned.approvedWeeks, earned.approvedWeekWages, earned.wagesOwedAllWeeks],[0,0,0]);
+  const due = buildAnalytics(s,weekStart,payday,at(later)).payroll;
+  assert.deepEqual([due.approvedWeeks, due.approvedWeekWages, due.wagesOwedAllWeeks],[1,14000,14000]);
+  const opened = act(s,'payroll.reopen',{ reason:'Correct the ledger' },manager,later,'00:15');
+  assert.equal(buildAnalytics(opened,weekStart,payday,at(later)).payroll.wagesOwedAllWeeks,14000);
+  assert.equal(buildAnalytics(opened,weekStart,later,at(later)).payroll.wagesOwedAllWeeks,0);
+});
+
+test('day-paid recruitment at the attendance cutoff skips holidays and never invents an absence', () => {
+  const open = act(base(), 'calendar.save', {days}, manager);
+  for (const team of ['tea_casuals','coffee','hass']) {
+    const payload = {team, names:['New worker']};
+    for (const [day,time,start] of [['2026-12-13','18:00',weekStart],[weekStart,'07:59',weekStart],
+      [weekStart,'08:00',payday],[weekStart,'09:30',payday],[holiday,'17:59',payday]]) {
+      const hired = act(open,'casual.recruit',payload,clerk,day,time);
+      assert.equal(hired.people[0].recruitedOn,start);
+      assert.equal(hired.attendance.length,0);
+      assert.equal(JSON.parse(hired.audit.at(-1)!.detail).context.recruitmentDate,day);
+    }
+    assert.throws(()=>act(open,'casual.recruit',{...payload,recruitedOn:weekStart},clerk,weekStart,'08:00'),/first work day/);
+    assert.throws(()=>act(open,'casual.recruit',payload,clerk,holiday,'18:00'),/Recruitment is closed/);
+    const hired = act(open,'casual.recruit',payload,clerk,weekStart,'09:30');
+    const attendance = {personId:hired.people[0].id,date:weekStart,present:true};
+    assert.throws(()=>act(hired,'casual.mark',attendance,clerk,weekStart,'09:31'),/starts on/);
+    assert.equal(dailyAttendance(hired,clerk,at(weekStart,'09:31')).absent,0);
+    assert.equal(calculatePayroll(hired,weekStart)[0].daily[0].status,'not_recruited');
+    const marked=act(hired,'casual.mark',{...attendance,date:payday},clerk,payday,'07:30');
+    assert.equal(buildAnalytics(marked,weekStart,payday,at(payday,'08:00')).workforce.attendanceRate,100);
+  }
+  const single = act(base(),'calendar.save',{days:['work',...Array(5).fill('closed')]},manager);
+  assert.equal(recruitmentOpen(single,weekStart,at(weekStart,'08:00')),false);
+  assert.throws(()=>act(single,'casual.recruit',{team:'coffee',names:['Late']},clerk,weekStart,'08:00'),/No working day/);
+});
+
+test('same-name recruits require explicit confirmation in a batch and across sectors', () => {
+  for (const type of ['casual.recruit','plucker.recruit']) {
+    const payload = {team:'hass',names:['Alex Test',' ALEX   test ']};
+    assert.throws(()=>act(base(),type,payload),/Possible duplicate/);
+    assert.throws(()=>act(base(),type,{...payload,confirmedDistinct:'true'}),/Possible duplicate/);
+    const distinct=act(base(),type,{...payload,confirmedDistinct:true});
+    assert.notEqual(distinct.people[0].id,distinct.people[1].id);
+    assert.notEqual(distinct.people[0].workerNo,distinct.people[1].workerNo);
+    assert.deepEqual(JSON.parse(distinct.audit.at(-1)!.detail).context.repeatedNames,['alex test']);
+    const next={team:'coffee',names:['Alex test']};
+    assert.throws(()=>act(distinct,'casual.recruit',next),/Possible duplicate/);
+    assert.throws(()=>act(distinct,'plucker.recruit',next),/Possible duplicate/);
+    const confirmed=act(distinct,'casual.recruit',{...next,confirmedDistinct:true});
+    assert.deepEqual(JSON.parse(confirmed.audit.at(-1)!.detail).context.matchedWorkerIds,distinct.people.map(p=>p.id));
+    const later=act(confirmed,'casual.recruit',{...next,weekStart:'2026-12-21'},clerk,'2026-12-20','18:00');
+    assert.equal(later.people.at(-1)?.workerNo,'CF-001');
+  }
+});
+
+test('manager spelling correction keeps the identity, attendance, wages and frozen field reports', () => {
+  const original = act(mark(roster(),weekStart),'plucker.createReport',
+    {date:weekStart,entries:[{personId:'tea_pluckers',kg:12}]},clerk,weekStart,'15:00');
+  for (const [personId,type] of [['coffee','casual.rename'],['tea_pluckers','plucker.rename']]) {
+    const payload={personId,originalName:personId,name:'Corrected spelling',reason:'Checked the register'};
+    assert.throws(()=>act(original,type,payload,clerk),/locked/);
+    assert.throws(()=>act(original,type,payload,director),/locked|role|Director/);
+    assert.throws(()=>act(original,type,{...payload,reason:' '},manager),/reason is required/);
+    assert.throws(()=>act(original,type,{...payload,name:personId==='coffee'?'tea_pluckers':'coffee'},manager),/duplicate/);
+    const changed=act(original,type,{...payload,team:'hass',workerNo:'OTHER'},manager);
+    assert.deepEqual(changed.people.find(p=>p.id===personId),{...original.people.find(p=>p.id===personId),name:payload.name});
+    assert.deepEqual(changed.attendance,original.attendance);
+    assert.deepEqual(changed.weighings,original.weighings);
+    assert.deepEqual(changed.dailyPluckingReports,original.dailyPluckingReports);
+    assert.equal(calculatePayroll(changed,weekStart).find(p=>p.workerId===personId)?.gross,personId==='coffee'?5000:3600);
+    const audit=JSON.parse(changed.audit.at(-1)!.detail);
+    assert.deepEqual([audit.before.name,audit.after.name,audit.context.reason],[personId,payload.name,payload.reason]);
+    assert.throws(()=>act(changed,type,payload,manager),/name has changed/);
+    const locked=approve(release(mark(roster(),weekStart)),8,22);
+    assert.throws(()=>act(locked,type,payload,manager,payday),/approved payroll/);
+  }
+});
+
+test('reopening a working day cannot misclassify an intentional next-week plucker as a legacy error', () => {
+  const short=act(base(),'calendar.save',{days:['work',...Array(5).fill('closed')]},manager);
+  const hired=act(short,'plucker.recruit',{weekStart:'2026-12-21',names:['Next Monday']},clerk,holiday,'10:00');
+  const changed=act(hired,'calendar.save',{days:['work','work','work','closed','closed','closed']},manager,holiday,'10:10');
+  const payload={personId:hired.people[0].id,reason:'Incorrect week'};
+  assert.throws(()=>act(changed,'plucker.correctWeek',payload,manager,holiday,'10:15'),/Only an unused/);
+  assert.equal(changed.people[0].recruitedOn,'2026-12-21');
+  // A pre-calendar record without explicit date metadata is ambiguous after an edit, too.
+  changed.audit.find(e=>e.action==='plucker.recruit')!.detail=JSON.stringify({before:null,after:hired.people});
+  assert.throws(()=>act(changed,'plucker.correctWeek',payload,manager,holiday,'10:15'),/Only an unused/);
 });
 
 function supplementRequest(s: EstateState, amount: number, actor = manager) {
@@ -147,8 +367,10 @@ test('wage shortfall reserves open, disputed and pending requests and never uses
   // can cover only one of the two distinct shortfalls.
   const first = act(addCash(partialCash), 'requisition.supplement', { amount: 2000,
     payrollId: partialCash.weeks[0].final!.id }, manager, payday, '17:10');
-  const returned = act(first, 'cash.save', { type: 'return', amount: 1000, date: payday,
-    managerId: 'staff-manager', reference: 'RETURN' }, clerk, payday, '17:11');
+  const proposed = act(first, 'cash.save', { type: 'return', amount: 1000, date: payday,
+    managerId: 'staff-manager', reference: 'RETURN', requestReview:true, reason:'Duplicate advance' }, clerk, payday, '17:11');
+  const returned = act(proposed, 'cash.reviewReturn', {id:proposed.weeks[0].returnRequests![0].movement.id,
+    decision:'approve',note:'Verified return of duplicate advance'}, manager,payday,'17:12');
   const second = act(returned, 'requisition.supplement', { amount: 1000, payrollId: returned.weeks[0].final!.id }, manager, payday, '17:12');
   const covered = act(second, 'cash.save', { type: 'receipt', amount: 1000, date: payday,
     managerId: 'staff-manager', reference: 'LATER', separateReceipt: true }, clerk, payday, '17:13');
@@ -177,6 +399,102 @@ const accept = (s: EstateState, wages: number, note = 'Checked against Mobile Mo
   act(s, 'transfer.resolve', { transferId: transfer(s).id, wages, note }, director, weekStart, '12:30');
 const withdraw = (s: EstateState, amount: number, reference = 'W1') =>
   act(s, 'transfer.withdraw', { transferId: transfer(s).id, date: weekStart, amount, reference, managerId: 'staff-manager' }, clerk, weekStart, '13:00');
+test('suspension preview tracks released requests, pending transfers, wallet withdrawals and physical cash separately', () => {
+  const initial = fundedWeek();
+  const member = initial.members[0];
+  const messages = (s: EstateState) => suspensionWarnings(s,member).map(w=>w.detail).join(' ');
+  assert.match(messages(initial),/awaiting funding.*24,000/);
+  const pending = send(initial);
+  const snapshot = structuredClone(pending);
+  assert.match(messages(pending),/awaiting acknowledgement.*24,000.*TX-111/);
+  assert.doesNotMatch(messages(pending),/awaiting funding/);
+  assert.deepEqual(suspensionWarnings(pending,{...member,roles:['clerk']}),[]);
+  assert.deepEqual(pending,snapshot);
+  assert.match(messages(respond(pending,15000,'Statement mismatch')),/Disputed transfer/);
+  const confirmed = respond(pending,24000);
+  assert.match(messages(confirmed),/awaiting withdrawal.*19,000/);
+  const withdrawn = withdraw(confirmed,19000);
+  assert.doesNotMatch(messages(withdrawn),/awaiting withdrawal/);
+  assert.match(messages(withdrawn),/payroll cash.*19,000/);
+});
+
+test('both transfer paths apply the wallet limit even without a withdrawal plan', () => {
+  const s = fundedWeek();
+  const request = s.weeks[0].requisition!;
+  request.total = request.wages = request.wageRequest = 7000000;
+  request.expenseTotal = 0;
+  const big = {amount:7000000,wages:7000000};
+  assert.throws(() => send(s,big), /5,000,000/);
+  const direct = {direct:true,requestId:undefined,managerEmail:manager.email,note:'Advance'};
+  assert.throws(() => send(s,{...direct,...big}), /5,000,000/);
+  assert.throws(() => send(s,{...direct,amount:499,wages:0,network:'MTN'}), /500/);
+  assert.equal(totalSent(transfer(send(s,{...direct,amount:500,wages:500,network:'MTN'}))),500);
+});
+
+test('inactive recipient needs evidence before funding or reassignment and the replacement confirms independently', () => {
+  const s = fundedWeek();
+  const waiting = respond(send(s),15000,'Statement mismatch');
+  const replacement = {...manager,id:'m2',email:'new@test',name:'Replacement'};
+  for (const state of [s,waiting]) {
+    state.members[0].active=false;
+    state.members.push({...replacement,active:true});
+  }
+  assert.throws(() => send(s),/replacement/);
+  assert.throws(() => send(s,{managerEmail:replacement.email}),/evidence/);
+  const sent = send(s,{managerEmail:replacement.email,note:'Director checked signed handover'});
+  assert.equal(transfer(sent).managerEmail,replacement.email);
+  assert.equal(sent.weeks[0].requisition!.directorSubmittedBy,manager.id);
+  const transferId=transfer(waiting).id;
+  assert.ok(buildAttention(waiting,director,at()).some(i=>i.id==='transfer-custody:'+transferId));
+  const assign=(state:EstateState,note:string)=>act(state,'transfer.reassign',
+    {transferId,managerEmail:replacement.email,note},director,weekStart,'12:40');
+  assert.throws(()=>assign(waiting,' '),/custody/);
+  const reassigned=assign(waiting,'Signed handover to replacement');
+  assert.equal(transfer(reassigned).previousReports?.[0].amount,15000);
+  assert.equal(transfer(reassigned).assignments?.[0].previousId,manager.id);
+  assert.equal(transfer(reassigned).confirmation,undefined);
+  assert.equal(transfer(reassigned).report,undefined);
+  assert.equal(mobileWages(reassigned,reassigned.weeks[0]).balance,0);
+  assert.throws(()=>respond(reassigned,24000),/Only/);
+  assert.throws(()=>assign(reassigned,'Duplicate'));
+  const approved=respond(reassigned,24000,'',replacement);
+  assert.equal(transfer(approved).confirmation?.by,replacement.id);
+  assert.throws(()=>assign(approved,'Duplicate'),/final/);
+});
+
+test('mistaken discrepancies keep prior reports and verified excess never funds wages or supplier claims', () => {
+  const s=send(fundedWeek(),{requestId:undefined,direct:true,managerEmail:manager.email,
+    amount:50000,wages:50000,note:'Advance'});
+  const high=respond(s,55000,'Wrong statement');
+  assert.throws(()=>respond(high,45000,' '),/explanation/);
+  const corrected=respond(high,45000,'Corrected from agent statement');
+  assert.equal(transfer(corrected).previousReports?.[0].amount,55000);
+  assert.equal(transfer(corrected).report?.amount,45000);
+  assert.equal(transfer(corrected).confirmation,undefined);
+  const fixed=accept(corrected,45000);
+  assert.equal(mobileWages(fixed,fixed.weeks[0]).balance,45000);
+  assert.throws(()=>accept(high,50000),/evidence/i);
+  const settle=(returnReference:string)=>act(high,'transfer.resolve',
+    {transferId:transfer(high).id,wages:50000,note:'Verified return',returnReference},director,weekStart,'12:30');
+  assert.throws(()=>settle('tx111'),/unique/);
+  const done=settle('X-1000');
+  assert.equal(transfer(done).excessReturn?.amount,5000);
+  assert.equal(mobileWages(done,done.weeks[0]).balance,50000);
+  assert.throws(()=>withdraw(done,50001),/confirmed/);
+  assert.throws(()=>withdraw(done,1000,'X1000'),/already/);
+});
+
+test('withdrawals and livestock mobile receipts cannot reuse a transaction ID in either order', () => {
+  let s=respond(send(fundedWeek()),24000);
+  s=act(s,'livestock.price',{product:'milk',effectiveFrom:weekStart,unitPrice:1000},manager);
+  s=act(s,'livestock.record',{kind:'opening',product:'milk',quantity:2,date:weekStart});
+  s=act(s,'livestock.review',{id:s.livestockEntries![0].id,decision:'approve'},manager);
+  const sale=(state:EstateState)=>act(state,'livestock.record',{kind:'sale',buyer:'Buyer',product:'milk',
+    quantity:1,amount:1000,method:'mobile',reference:'wdr1234',managerEmail:manager.email,date:weekStart});
+  assert.throws(()=>sale(withdraw(s,1000,'WDR-1234')), /unique/);
+  assert.throws(()=>withdraw(sale(s),1000,'WDR-1234'), /already/);
+});
+
 test('only the director records transfers against a released request and pending instalments reserve both portions', () => {
   const s = fundedWeek();
   assert.throws(() => send(s, {}, clerk), /role/);
@@ -245,6 +563,89 @@ test('disputed or missing amounts are held until review, preserving the original
 });
 
 const director: Actor = { id: 'd', name: 'Director', email: 'd@test', roles: ['director'] };
+
+test('agent withdrawal brackets, per-withdrawal tax and the gross transaction limit', () => {
+  for (const network of ['MTN','Airtel'] as const) {
+    const fee = (amount:number) => withdrawalQuote(network, amount, [amount]).withdrawal.fee;
+    const limits = [2500,5000,15000,30000,45000,60000,125000,250000,500000,1000000,2000000,4000000];
+    const amounts = [330,440,700,880,1210,1500,1925,3575,7000,12500,15000,18000,network === 'MTN' ? 20000 : 18000];
+    limits.forEach((n,i) => {assert.equal(fee(n),amounts[i]);assert.equal(fee(n+1),amounts[i+1]);});
+    assert.equal(withdrawalQuote(network,100000,[100000]).total,102425);
+    assert.equal(withdrawalQuote(network,100000,[50000,50000]).total,103500);
+    assert.equal(withdrawalQuote(network,100000,[50000]).total,101750);
+    assert.equal(withdrawalQuote(network,100000,[]).total,100000);
+    assert.equal(withdrawalQuote(network,500,[500]).withdrawal.tax,3);
+    for (const cash of [[0],[-500],[500.5],[800,800]]) assert.throws(()=>withdrawalQuote(network,1000,cash));
+    assert.throws(()=>withdrawalQuote(network,5000000,[5000000]),/separate/);
+  }
+  assert.throws(()=>withdrawalQuote('MTN',800,[499]));
+});
+
+test('withdrawal allowance is outside the requisition, confirmed credit and payroll cash reconcile separately', () => {
+  const s=fundedWeek();
+  const plan={ withdrawals:[19000], totalSent:24975 };
+  assert.throws(()=>send(s,{...plan,totalSent:24000}),/total including/);
+  assert.throws(()=>send(s,{...plan,amount:24975}),/exceeds/);
+  const sent=send(s,plan);
+  assert.equal(totalSent(transfer(sent)),24975);
+  assert.equal(transferRoom(sent,sent.weeks[0],sent.weeks[0].requisition!).remaining,0);
+  assert.equal(overviewWages(sent,weekStart,calculateCash(sent,weekStart)).pending,19000);
+  assert.throws(()=>respond(sent,24000),/explanation/);
+  const confirmed=respond(sent,24975);
+  assert.equal(totalReceived(transfer(confirmed).confirmation!),24975);
+  const room=requestTransfers(confirmed.weeks[0],confirmed.weeks[0].requisition!);
+  assert.deepEqual([room.remaining,room.wages,room.expenses,room.confirmedCharges],[0,19000,5000,975]);
+  assert.deepEqual(overviewWages(confirmed,weekStart,calculateCash(confirmed,weekStart)),
+    {wallet:19000,pending:0,toWithdraw:5000,unfunded:0});
+  assert.throws(()=>withdraw(confirmed,19001),/confirmed wage/);
+  const cash=withdraw(confirmed,19000);
+  assert.equal(calculateCash(cash,weekStart).expected,19000);
+  assert.equal(mobileWages(cash,cash.weeks[0]).balance,0);
+  assert.equal(overviewWages(cash,weekStart,calculateCash(cash,weekStart)).unfunded,0);
+  assert.throws(()=>send(confirmed,{reference:'SECOND'}),/exceeds/);
+  assert.equal(totalSent(transfer(send(s))),24000);
+});
+
+test('a disputed credit reopens just the missing principal after the fee allocation is confirmed', () => {
+  const sent=send(fundedWeek(),{withdrawals:[19000],totalSent:24975});
+  const disputed=respond(sent,20975,'Only part arrived');
+  const resolve=(withdrawalCharge:number)=>act(disputed,'transfer.resolve',{transferId:transfer(sent).id,
+    withdrawalCharge,wages:15000,note:'Checked statement'},director,weekStart,'12:30');
+  assert.throws(()=>resolve(976),/allowance/);
+  const resolved=resolve(975);
+  assert.equal(totalReceived(transfer(resolved).confirmation!),20975);
+  assert.equal(requestTransfers(resolved.weeks[0],resolved.weeks[0].requisition!).remaining,4000);
+  assert.equal(mobileWages(resolved,resolved.weeks[0]).balance,15000);
+});
+
+test('director sees direct transfers until confirmed, including a disputed gross credit',()=>{
+  const s=roster();
+  s.members.push({active:true,roles:['manager'],email:manager.email,name:manager.name});
+  const sent=act(s,'transfer.send',{direct:true,managerEmail:manager.email,amount:50000,wages:50000,
+    withdrawals:[50000],totalSent:51750,network:'MTN',phone:'0777777777',note:'Advance',reference:'DIR1',
+    sentAt:weekStart+'T07:00'},director,weekStart,'07:01');
+  const pending=(state:EstateState)=>directorDashboard(state,director,weekStart,at())!.directPending;
+  assert.equal(pending(sent).length,1);
+  const disputed=respond(sent,31750,'Amount differs');
+  const t=pending(disputed)[0];
+  assert.equal(totalSent(t)-t.report!.amount,20000);
+  assert.equal(pending(respond(disputed,51750,'Full credit arrived')).length,0);
+  assert.equal(pending(act(disputed,'transfer.resolve',{transferId:t.id,withdrawalCharge:1750,
+    wages:30000,note:'Verified shortfall'},director,weekStart,'12:30')).length,0);
+});
+
+test('director wage chart distinguishes missing, confirmed zero and partial work',()=>{
+  const s=roster();
+  const row=(state:EstateState)=>directorDashboard(state,director,weekStart,at(weekStart,'07:30'))!.dayRows[0];
+  assert.equal(row(s).wages,null);
+  const marked=row(mark(s,weekStart));
+  assert.equal(marked.wages,5000);
+  assert.equal(marked.incomplete,true);
+  const zero=approve(release(mark(s,weekStart)),8,0);
+  const day=directorDashboard(zero,director,weekStart,at(payday,'18:00'))!.dayRows[1];
+  assert.equal(day.wages,0);
+  assert.equal(day.incomplete,false);
+});
 
 const remaining = (s: EstateState) => transferRoom(s, s.weeks[0], s.weeks[0].requisition!);
 const payTransport = (s: EstateState, amount: number, reference: string) =>

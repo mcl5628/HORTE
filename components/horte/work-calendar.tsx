@@ -38,10 +38,20 @@ export function WorkCalendarPage({ state, actor, weekStart, setWeekStart, dispat
   const dirty = days.some((day, i) => day !== initial[i]);
   const { working, dates, paymentDate, requestDate } = calendarSchedule(weekStart, { days });
   const conflict = !lock && calendarConflict(state, weekStart, { days });
+  const affected = dirty && !conflict ? state.people.filter(person =>
+    person.kind === 'casual' && person.active && person.recruitmentWeek === weekStart && person.recruitedOn &&
+    dates.some((date, i) => days[i] !== initial[i] && (
+      (date === person.recruitedOn && days[i] !== 'work') ||
+      (date < person.recruitedOn! && days[i] === 'work')
+    ))) : [];
   const preview = !week.calendar && !lock;
   const today = todayKampala();
   const current = mondayOf(today);
   function choosePayday(value: string) {
+    const day = days[dates.indexOf(value)];
+    if (day !== 'work' && !window.confirm(
+      `${workDayLabel(value)} is marked "${dayLabels[day]}". Reopen it as a working day and make it payday? Later working days will close.`
+    )) return;
     setDraft(days.map((day, i) => dates[i] === value ? 'work' : dates[i] > value && day === 'work' ? 'closed' : day));
   }
   async function save() {
@@ -88,6 +98,11 @@ export function WorkCalendarPage({ state, actor, weekStart, setWeekStart, dispat
           !requestDate ? <Help tone="warning">A one-day week has no earlier working morning for a requisition. Actual payroll is still available.</Help> :
           !week.calendar && !dirty ? <Help>Until a calendar is saved, the clerk can request payment for the following day on any weekday morning.</Help> :
           <Help>The clerk prepares the request on the previous working morning. The manager reviews it and sends it to the director before noon.</Help>}
+        {affected.length > 0 && <Help tone="warning">
+          Check recruitment dates for {affected.slice(0,4).map(p=>p.workerNo).join(', ')}
+          {affected.length > 4 ? ` and ${affected.length - 4} more` : ''}. Saving keeps their original start dates.
+          Attendance can only begin on an open day on or after each worker’s start.
+        </Help>}
         {lock ? <p className="muted">{lock}</p> : <div className="heading-actions">
           <Button disabled={busy || !!conflict || (!!week.calendar && !dirty)} onClick={save}><Save/>{busy ? 'Saving…' : 'Save calendar'}</Button>
           {dirty && <Button variant="ghost" disabled={busy} onClick={() => setDraft(undefined)}>Discard changes</Button>}

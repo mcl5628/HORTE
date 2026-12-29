@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  applyAction, calculateAmount, calculateCash, calculatePayroll, deliveryFieldKg, emptyState,
+  applyAction, calculateAmount, calculateCash, calculatePayroll, deliveryFieldKg, emptyState, unallocatedFieldKg,
   getTeaSummary, getWeek, rateFor, receiptFactoryShares, previewRequisition, requisitionWindow, availableRequisitionExpenses, paymentRegister,
 } from '../lib/domain';
+import { deliveryCsv, periodReceiptRows, receiptCsv } from '../lib/tea-deliveries';
+import { expenseCsvRows, paymentHistoryNote, supplierPayments } from '../lib/expense-ledger';
 import { addDays } from '../lib/format';
 import { buildAnalytics } from '../lib/analytics';
 import { salesDocument } from '../lib/sales-receipt';
+import { cropStock } from '../lib/crop-stock';
 import { pluckerRecruitmentWeek, pluckerRecruitmentOpen, pluckerFirstWorkDate, misplacedPluckers } from '../lib/plucker-register';
 import type { Actor, EstateState, Person, Team } from '../lib/types';
 
@@ -95,8 +98,13 @@ test('missing quantities, confirmed zero and missing rates remain distinct', () 
   assert.equal(row.missingRates, 1); assert.equal(row.missingDays, 0);
   assert.equal(row.daily[0].amount, null); assert.equal(row.daily[1].amount, 0);
   assert.throws(() => act(state, 'payroll.approve', { weekStart: START }, manager), /missing work-date wage rates/);
-  state = setRate(state, 'coffee', 0);
-  assert.equal(calculatePayroll(state, START)[0].missingRates, 0, 'an explicitly configured zero rate is not missing');
+  for (const amount of [0,0.001,0.499]) assert.throws(() => setRate(state,'coffee',amount), /at least UGX/);
+  state = setRate(state, 'coffee', 5000);
+  state.rates[0].amount = 0; // Legacy data must stay readable without authorising unpaid work.
+  assert.equal(calculatePayroll(state, START)[0].missingRates, 1);
+  assert.throws(() => act(state,'payroll.approve',{weekStart:START},manager), /missing work-date/);
+  state = setRate(state,'coffee',5000);
+  assert.equal(getWeek(act(state,'payroll.approve',{weekStart:START},manager),START).final?.total,5000);
 
   let blank = attendance(base(), 'plucker', START, 'tea_pluckers');
   assert.equal(calculatePayroll(blank, START)[0].missingDays, 6, 'present alone is not a plucker quantity');
@@ -104,6 +112,18 @@ test('missing quantities, confirmed zero and missing rates remain distinct', () 
   assert.equal(calculatePayroll(blank, START)[0].daily[0].quantity, 0);
   assert.equal(calculatePayroll(blank, START)[0].missingDays, 5);
   assert.throws(() => act(blank, 'payroll.approve', { weekStart: START }, manager), /all six/);
+});
+
+test('positive field weight rounding to zero cannot disappear from payroll', () => {
+  const s=completeWorker(setRate(base(),'tea_pluckers',300),'plucker','tea_pluckers',[0.001,0,0,0,0,0]);
+  const row=calculatePayroll(s,START)[0];
+  assert.equal(row.missingRates,1);
+  assert.equal(row.daily[0].amount,null);
+  assert.equal(row.daily[0].status,'rate_needed');
+  assert.equal(row.daily[1].amount,0);
+  assert.throws(()=>act(s,'payroll.approve',{weekStart:START},manager),/round to zero/);
+  const corrected=setRate(s,'tea_pluckers',500);
+  assert.equal(getWeek(act(corrected,'payroll.approve',{weekStart:START},manager),START).final?.total,1);
 });
 
 test('turnout creates payroll rows; permanent staff attendance creates no casual wages', () => {
@@ -210,6 +230,10 @@ test('same-date rate corrections retain old rates and future rates do not apply 
   state = setRate(state, 'tea_pluckers', 325);
   assert.equal(state.rates.length, 3);
   assert.equal(state.rates[0].amount, 300);
+  assert.throws(()=>setRate(state,'tea_pluckers',325),/already set/);
+  assert.throws(()=>setRate(state,'tea_pluckers',350,'2027-01-01'),/already set/);
+  assert.equal(state.rates[2].createdByName,manager.name);
+  assert.equal(state.rates[2].createdBy,manager.id);
   assert.equal(rateFor(state, 'tea_pluckers', START)?.amount, 325);
   assert.equal(rateFor(state, 'tea_pluckers', '2027-01-01')?.amount, 350);
   assert.equal(rateFor(state, 'tea_pluckers', '2026-12-06'), null);
@@ -247,7 +271,14 @@ test('payment requires approval, sufficient dated cash and the actual manager pe
 test('cash returns never cancel wage liabilities or consume more cash than held', () => {
   let state = receiptCash(approvedTea(), 20_000);
   assert.equal(calculateCash(state, START).free, 2_000);
-  state = act(state, 'cash.save', { weekStart: START, type: 'return', date: SATURDAY, amount: 20_000, managerId: 'manager', reference: 'Returned pending unclaimed wages' });
+  const entry = {weekStart:START,type:'return',date:SATURDAY,amount:20_000,managerId:'manager',reference:'Returned pending unclaimed wages'};
+  assert.throws(() => act(state,'cash.save',entry),/reserved/);
+  state = act(state,'cash.save',{...entry,requestReview:true,reason:'Director holding unclaimed wages'});
+  assert.equal(calculateCash(state,START).expected,20_000);
+  const review = {weekStart:START,id:getWeek(state,START).returnRequests![0].movement.id,decision:'approve',note:'Signed handover, director to release at collection'};
+  assert.throws(() => act(state,'cash.reviewReturn',review));
+  state = act(state,'cash.reviewReturn',review,manager);
+  assert.throws(() => act(state,'cash.reviewReturn',review,manager));
   assert.equal(calculateCash(state, START).expected, 0);
   assert.equal(calculateCash(state, START).owed, 18_000);
   assert.throws(() => act(state, 'cash.save', { weekStart: START, type: 'return', date: SATURDAY, amount: 1, managerId: 'manager', reference: 'Too much' }), /exceeds the cash held/);
@@ -268,6 +299,24 @@ test('physical counts preserve observed discrepancies without changing wage or c
   state = act(state, 'count.save', payload, manager);
   const cash = calculateCash(state, START);
   assert.deepEqual([cash.latestCount?.expected, cash.latestCount?.difference, cash.expected, cash.owed], [12_000, -500, 12_000, 12_000]);
+});
+
+test('payroll dates, advance explanations and count differences are validated on the server', () => {
+  const state=receiptCash(approvedTea(),20000);
+  const count={weekStart:START,managerId:'manager',date:SATURDAY,amount:1};
+  assert.throws(()=>act(state,'count.save',count,manager), /difference/);
+  assert.throws(()=>act(state,'count.save',{...count,date:'2021-02-14',notes:'Old'},manager), /precede/);
+  assert.equal(act(state,'count.save',{...count,amount:20000},manager).counts[0].difference,0);
+  const advance={...count,type:'receipt',date:'2026-12-06',amount:1000,reference:'Advance'};
+  assert.throws(()=>act(state,'cash.save',advance),/Explanation/);
+  assert.equal(act(state,'cash.save',{...advance,reason:'Sunday advance'}).cash.at(-1)?.reason,'Sunday advance');
+  const free=act(state,'cash.save',{...count,type:'return',amount:2000,reference:'Free cash'});
+  assert.equal(calculateCash(free,START).free,0);
+  const pending=act(free,'cash.save',{...count,type:'return',amount:1000,reference:'Review',requestReview:true,reason:'Review handover'});
+  const review={weekStart:START,id:getWeek(pending,START).returnRequests![0].movement.id,decision:'reject',note:'Keep it for wages'};
+  const rejected=act(pending,'cash.reviewReturn',review,manager);
+  assert.equal(calculateCash(rejected,START).expected,18000);
+  assert.throws(()=>act(rejected,'cash.reviewReturn',{...review,decision:'approve'},manager));
 });
 
 test('multi-team wages have one per-worker payout ceiling', () => {
@@ -340,6 +389,65 @@ test('multi-load factory figures allocate exactly and reconcile by dispatch mont
   assert.deepEqual(receiptFactoryShares(rounding).map(share => share.factoryKg), [.334, .333, .333]);
 });
 
+test('unallocated leaf follows each weighing across dispatch days, weeks and months', () => {
+  let state = weight(base(), 60, '2026-11-28');
+  state = weight(state, 10, '2026-12-01');
+  const remaining = (month: string) => unallocatedFieldKg(state.weighings.filter(w => w.date.startsWith(month)), state.deliveries);
+  state = delivery(state, 'Part A', 23.125, '2026-12-01');
+  assert.equal(remaining('2026-11'), 36.875);
+  assert.equal(remaining('2026-12'), 10);
+  state = delivery(state, 'Part B', 36.875, '2026-12-02');
+  assert.equal(remaining('2026-11'), 0);
+  assert.equal(remaining('2026-12'), 10);
+  assert.equal(getTeaSummary(state, '2026-11').fieldKg, 0);
+  assert.equal(getTeaSummary(state, '2026-12').fieldKg, 60);
+});
+
+test('shared receipt rows and exports allocate only the selected loads while preserving the original slip', () => {
+  let state = weight(base(), 85, '2026-11-30');
+  state = delivery(state, 'NOV', 25, '2026-11-30');
+  state = delivery(state, 'DEC', 60, '2026-12-01');
+  const [nov, dec] = state.deliveries;
+  state = factoryReceipt(state, 'Shared', 58.001, [
+    { deliveryId: nov.id, fieldKg: 25 }, { deliveryId: dec.id, fieldKg: 35 },
+  ], '2026-12-02');
+  const rows = (loads: typeof state.deliveries) => periodReceiptRows(state.receipts, loads, '');
+  for (const [load, month, field, factory] of [[nov, '2026-11', 25, 24.167], [dec, '2026-12', 35, 33.834]] as const) {
+    const [headers, row] = receiptCsv(rows([load]), month);
+    const read = (name: string) => row[headers.indexOf(name)];
+    assert.equal(read('Loads in period'), load.code);
+    assert.equal(read('Period field kg'), field);
+    assert.equal(read('Period factory kg'), factory);
+    assert.equal(read('Original measured factory kg (reference only)'), 58.001);
+    assert.equal(read('Original field kg (reference only)'), 60);
+    assert.equal(read('Dispatch period'), month);
+    assert.equal(read('Covers other periods'), 'Yes');
+    assert.equal(getTeaSummary(state, month).factoryKg, factory);
+  }
+  const [week] = rows([nov, dec]);
+  assert.equal(week.split, false);
+  assert.equal(week.share.factoryKg, 58.001);
+  assert.equal(week.share.fieldKg, 60);
+  assert.equal(rows([]).length, 0);
+  assert.equal(getTeaSummary(state).pendingKg, 25);
+});
+
+test('delivery export distinguishes missing receipts, zero leaf, partial receipts and a measured zero', () => {
+  let state = delivery(weight(base(), 10), 'Load', 10);
+  const load = state.deliveries[0];
+  function fields(d = load) {
+    const [headers, row] = deliveryCsv(state, [d]);
+    return ['Status', 'Factory allocation method', 'Factory kg for matched portion', 'Variance kg', 'Pending field kg']
+      .map(name => row[headers.indexOf(name)]);
+  }
+  assert.deepEqual(fields(), ['Awaiting receipt', 'Awaiting receipt', null, null, 10]);
+  assert.deepEqual(fields({ ...load, id: 'zero', allocations: [] }), ['No leaf', 'No leaf', null, null, 0]);
+  state = factoryReceipt(state, 'Partial', 0, [{ deliveryId: load.id, fieldKg: 6 }]);
+  assert.deepEqual(fields(), ['Partial receipt', 'Receipt measurement', 0, -6, 4]);
+  state = factoryReceipt(state, 'Final', 0, [{ deliveryId: load.id, fieldKg: 4 }]);
+  assert.deepEqual(fields(), ['Matched', 'Receipt measurement', 0, -10, 0]);
+});
+
 test('unallocated weighing correction is audited and cannot touch approved work', () => {
   let state = weight(base(), 20);
   const weighingId = state.weighings[0].id;
@@ -356,6 +464,13 @@ test('a duplicate supplier invoice cannot obtain a fresh funding claim under ano
     description: 'Fuel purchase', amount: 100_000, reference: 'Invoice F-20' };
   const s = act(base(), 'expense.save', invoice);
   assert.throws(() => act(s, 'expense.save', { ...invoice, reference: 'INVOICE F20', supplier: 'Fuel SHOP' }), /already exists/);
+  for (const fields of [{amount: 88_000}, {date: SATURDAY}, {supplier: ' FUEL   shop '}])
+    assert.throws(() => act(s, 'expense.save', { ...invoice, ...fields }), /already exists/);
+  for (const reference of ['', '  ', '---', '...'])
+    assert.throws(() => act(s, 'expense.save', { ...invoice, reference }), /reference/);
+  const second = act(s, 'expense.save', { ...invoice, reference: 'Invoice F-21' }).expenses.find(e => e.reference.endsWith('21'))!;
+  const both = { ...s, expenses: [...s.expenses, second] };
+  assert.throws(() => act(both, 'expense.save', { ...invoice, id: second.id, expectedVersion: second.version, amount: 50_000 }), /already exists/);
   const edited = act(s, 'expense.save', { ...invoice, id: s.expenses[0].id, expectedVersion: s.expenses[0].version });
   assert.equal(edited.expenses.length, 1);
   assert.equal(act(s, 'expense.save', { ...invoice, supplier: 'Other shop' }).expenses.length, 2);
@@ -375,8 +490,90 @@ test('expense settlements cannot fabricate paid amounts, overpay or overwrite in
   assert.equal(calculateCash(state, START).paid, 0, 'supplier payment is not a wage payout');
 });
 
+test('supplier payment history and CSV preserve late entries, separate instalments and legacy balances', () => {
+  let s = act(base(), 'expense.save', { date: START, crop: 'tea', category: 'transport', supplier: 'Hill Transport',
+    description: 'Transport', amount: 120_000, reference: 'HT-77' });
+  const { id, version } = s.expenses[0];
+  s = act(s, 'expense.approve', { id, expectedVersion: version }, manager);
+  const now = new Date('2026-12-14T06:00:00Z');
+  for (const [reference, amount, date] of [['PAY-TXN123', 80_000, START], ['PAY-002', 40_000, SATURDAY]]) {
+    s = applyAction(s, {type:'expense.pay', payload:{id, date, reference, amount}}, {...clerk,today:'2026-12-14'}, now);
+  }
+  const invoice = s.expenses[0];
+  const last = s.audit.at(-1)!;
+  const payments = supplierPayments([...s.audit, last, {...last,id:'old',detail:'legacy'}]).get(id)!;
+  assert.equal(payments.length, 2);
+  assert.equal(paymentHistoryNote(invoice, payments), '');
+  assert.match(paymentHistoryNote(invoice, []), /incomplete/);
+  const rows = expenseCsvRows(invoice, 'Transport', 'tea', payments);
+  assert.deepEqual(rows[0].slice(14,20), ['HT-77', START, 'PAY-TXN123', 80_000, clerk.name, now.toISOString()]);
+  assert.deepEqual(rows[1].slice(14,18), ['HT-77', SATURDAY, 'PAY-002', 40_000]);
+  for (const column of [7,12,17]) assert.equal(rows.reduce((sum,row)=>sum+Number(row[column]),0),120_000);
+  const old = supplierPayments([{...last, detail:JSON.stringify({after:{id},context:{reference:'Legacy'}})}]).get(id)!;
+  assert.equal(old[0].date, undefined);
+  assert.equal(old[0].reference, 'Legacy');
+  assert.match(paymentHistoryNote(invoice, old), /incomplete/);
+});
+
+const cherry = { date: START, crop: 'coffee', block: 'C1', grade: 'Cherry', quantity: 20, unit: 'kg' };
+function harvested(state = base()) {
+  return act(state, 'production.save', cherry);
+}
+
+const cherryInvoice = { date: START, crop: 'coffee', buyer: 'Alpha Coffee', product: 'Cherry', quantity: 10, unit: 'kg', price: 4000, reference: 'C-10' };
+test('crop sales require positive values and a unique buyer invoice even on edits', () => {
+  const s = act(harvested(), 'sale.save', cherryInvoice);
+  for (const changes of [{}, {buyer:' ALPHA   coffee ',reference:'c 10',price:4200,date:SATURDAY}])
+    assert.throws(() => act(s,'sale.save',{...cherryInvoice,...changes}), /already exists/);
+  for (const changes of [{price:0},{price:0.001},{reference:''},{reference:'--'}])
+    assert.throws(() => act(harvested(),'sale.save',{...cherryInvoice,...changes}), /UGX 1|reference/);
+  const repeated = act(s,'sale.save',{...cherryInvoice,reference:'C-11'});
+  assert.throws(() => act(repeated,'sale.save',{...cherryInvoice,id:repeated.sales[1].id}), /already exists/);
+  assert.equal(act(s,'sale.save',{...cherryInvoice,buyer:'Other buyer'}).sales.length, 2);
+});
+
+test('sale numbers survive date corrections and buyer collections reject repeated references', () => {
+  let s = act(harvested(), 'sale.save', cherryInvoice);
+  const id = s.sales[0].id;
+  const ref = salesDocument(s,s.sales[0]).reference;
+  delete s.sales[0].originalDate; // an invoice created before originalDate was stored
+  for (const date of ['2026-12-08',SATURDAY]) {
+    s = act(s,'sale.save',{...cherryInvoice,id,date,originalDate:'2000-01-01'});
+    assert.equal(salesDocument(s,s.sales[0]).reference,ref);
+  }
+  const pay = {id,amount:20000,reference:'MOMO-01'};
+  s = act(s,'sale.collect',pay);
+  for (const reference of ['MOMO-01',' momo 01 ','---'])
+    assert.throws(()=>act(s,'sale.collect',{...pay,reference}),/reference/);
+  assert.equal(salesDocument(s,s.sales[0]).balance,20000);
+  s = act(s,'sale.collect',{...pay,reference:'MOMO-02'});
+  const receipt = salesDocument(s,s.sales[0]);
+  assert.equal(receipt.reference,ref);
+  assert.equal(receipt.payments.length,2);
+  assert.equal(receipt.balance,0);
+});
+
+test('production and sales protect quantities by date, unit and grade on new entries and corrections', () => {
+  const farm = harvested();
+  for (const changes of [{block:''},{quantity:0},{unit:'kilos'},{block:' c1 ',grade:' CHERRY '},{crop:'tea'}])
+    assert.throws(()=>act(farm,'production.save',{...cherry,...changes}),/block|quantity|unit|plucking/i);
+  for (const changes of [{date:'2026-12-06'},{unit:'bags'},{product:'Other'},{quantity:20.001}])
+    assert.throws(()=>act(farm,'sale.save',{...cherryInvoice,...changes}),/Insufficient stock/);
+  const sold = act(farm,'sale.save',{...cherryInvoice,date:SATURDAY,quantity:18.125});
+  assert.equal(cropStock(sold,START)[0].available,1.875);
+  assert.throws(()=>act(sold,'sale.save',{...cherryInvoice,quantity:1.876,reference:'Second'}),/Insufficient stock/);
+  const edited = act(sold,'sale.save',{...cherryInvoice,id:sold.sales[0].id,quantity:20});
+  assert.equal(cropStock(edited,SATURDAY)[0].available,0);
+  for (const changes of [{date:SATURDAY},{quantity:19},{grade:'New grade'},{unit:'bags'}])
+    assert.throws(()=>act(edited,'production.save',{...cherry,id:farm.production[0].id,...changes}),/Insufficient stock/);
+  const hass = act(edited,'production.save',{...cherry,crop:'hass',grade:'Grade 1',unit:'crates',quantity:3});
+  const sale = {...cherryInvoice,crop:'hass',product:'Grade 1',unit:'crates',quantity:4,reference:'H-01'};
+  assert.throws(()=>act(hass,'sale.save',sale),/Insufficient stock/);
+  assert.equal(act(hass,'sale.save',{...sale,quantity:3}).sales.length,2);
+});
+
 test('sales use exact quantities and prices; collections do not create payroll funding', () => {
-  let state = act(base(), 'sale.save', { date: START, crop: 'coffee', buyer: 'Coffee Buyer', product: 'Cherry', quantity: 12.5, unit: 'kg', price: 1_000, reference: 'Sale C-1' });
+  let state = act(harvested(), 'sale.save', { date: START, crop: 'coffee', buyer: 'Coffee Buyer', product: 'Cherry', quantity: 12.5, unit: 'kg', price: 1_000, reference: 'Sale C-1' });
   assert.equal(state.sales[0].total, 12_500); assert.equal(state.sales[0].received, 0);
   const saleId = state.sales[0].id;
   const invoice = salesDocument(state, state.sales[0]);
@@ -401,7 +598,7 @@ test('shared amount previews round decimal boundaries exactly like saved amounts
   assert.equal(calculateAmount(.005, 100), 1);
   assert.throws(() => calculateAmount(NaN, 100), /finite number/);
   assert.throws(() => calculateAmount(1.0001, 100), /decimal places/);
-  const sale = act(base(), 'sale.save', { date: START, crop: 'coffee', buyer: 'Coffee Buyer', product: 'Cherry', quantity: 1.005, unit: 'kg', price: 100, reference: 'Rounding example' });
+  const sale = act(harvested(), 'sale.save', { date: START, crop: 'coffee', buyer: 'Coffee Buyer', product: 'Cherry', quantity: 1.005, unit: 'kg', price: 100, reference: 'Rounding example' });
   assert.equal(sale.sales[0].total, calculateAmount(1.005, 100));
 });
 
@@ -413,7 +610,13 @@ test('a linked tea sale uses its receipt once and preserves known billable kilog
   const sale = { date: START, crop: 'tea', buyer: 'Muzizi', product: 'Green leaf', quantity: 90, unit: 'kg', price: 1_000, reference: 'Factory statement S-1', receiptId };
   assert.throws(() => act(state, 'sale.save', { ...sale, quantity: 95 }), /billable kilograms/);
   assert.throws(() => act(state, 'sale.save', { ...sale, unit: 'bags' }), /kilograms/);
+  assert.throws(() => act(state, 'sale.save', { ...sale, date:'2026-12-06' }), /before the factory receipt/);
+  const unconfirmed = act(state, 'receipt.save', {...state.receipts[0],billableKg:null});
+  assert.throws(() => act(unconfirmed,'sale.save',{...sale,quantity:120}), /Confirm the billable/);
   state = act(state, 'sale.save', sale);
+  assert.throws(() => act(state,'receipt.save',{...state.receipts[0],billableKg:null}), /confirmed billable/);
+  assert.throws(() => act(state,'receipt.save',{...state.receipts[0],date:SATURDAY,receivedDate:SATURDAY}), /after the linked sale/);
+  assert.throws(() => act(state,'sale.save',{...state.sales[0],receiptId:undefined}), /Keep a factory receipt/);
   assert.throws(() => act(state, 'sale.save', { ...sale, reference: 'Duplicate invoice' }), /already has a recorded sale/);
   assert.throws(() => act(state, 'receipt.save', { ...state.receipts[0], billableKg: 85 }), /conflict with the linked sale/);
   state = act(state, 'sale.save', { ...state.sales[0], price: 1_100 });
@@ -426,7 +629,7 @@ test('a linked tea sale uses its receipt once and preserves known billable kilog
 
 test('settlements retain their actual dates and cannot predate invoices or be future-dated', () => {
   let state = act(base(), 'expense.save', { date: START, crop: 'shared', category: 'fuel', asset: 'Tractor', supplier: 'Supplier', description: 'Fuel', amount: 10_000, reference: 'Expense E-1' });
-  state = act(state, 'sale.save', { date: START, crop: 'coffee', buyer: 'Buyer', product: 'Cherry', quantity: 10, unit: 'kg', price: 1_000, reference: 'Sale S-1' });
+  state = act(harvested(state), 'sale.save', { date: START, crop: 'coffee', buyer: 'Buyer', product: 'Cherry', quantity: 10, unit: 'kg', price: 1_000, reference: 'Sale S-1' });
   const expenseId = state.expenses[0].id, saleId = state.sales[0].id;
   state = act(state, 'expense.approve', {id: expenseId, expectedVersion:state.expenses[0].version}, manager);
   for (const [type, recordId] of [['expense.pay', expenseId], ['sale.collect', saleId]]) {
@@ -839,16 +1042,67 @@ test('daily attendance excludes pre-recruitment days and does not invent Sunday 
   const sunday=addDays(ROSTER_WEEK,6);s=recruit(s,'hass',['Next week'],sunday,'18:00',addDays(ROSTER_WEEK,7));
   v=dailyAttendance(s,manager,localInstant(sunday,'18:30'));assert.equal(v.offDuty,true);assert.equal(v.week,ROSTER_WEEK);assert.equal(v.registered,1);assert.equal(v.present,0);assert.equal(v.absent,0);
 });
-test('pluckers appear only from the final report; zero kg and later recruits stay distinct',()=>{
+test('plucker weights appear only from the final report and stay distinct from morning check-ins',()=>{
   let s=recruitPluckers(pluckerBase(),['Present','Zero kg'],ROSTER_WEEK,'06:00');const [a,b]=s.people;
   s=savePluckerDay(s,ROSTER_WEEK,[{personId:a.id,kg:23.5},{personId:b.id,kg:0}]);
   const instant=localInstant(ROSTER_WEEK,'18:00');let v=dailyAttendance(s,manager,instant);
-  assert.equal(v.pluckers?.report,null);assert.deepEqual(v.pluckers?.present,[]);assert.deepEqual(v.pluckers?.zero,[]);
+  assert.equal(v.pluckers?.report,null);assert.deepEqual(v.pluckers?.weighed,[]);assert.deepEqual(v.pluckers?.zero,[]);
   s=createLeafReport(s,ROSTER_WEEK,[{personId:a.id,kg:23.5},{personId:b.id,kg:0}]);
   s=recruitPluckers(s,['Tomorrow recruit'],ROSTER_WEEK,'18:30');
-  v=dailyAttendance(s,manager,localInstant(ROSTER_WEEK,'19:00'));assert.equal(v.pluckers?.report?.totalKg,23.5);assert.equal(v.pluckers?.present[0].workerId,a.id);assert.equal(v.pluckers?.zero[0].workerId,b.id);assert.equal(v.pluckers?.report?.rows.length,2);
+  v=dailyAttendance(s,manager,localInstant(ROSTER_WEEK,'19:00'));assert.equal(v.pluckers?.report?.totalKg,23.5);assert.equal(v.pluckers?.weighed[0].workerId,a.id);assert.equal(v.pluckers?.zero[0].workerId,b.id);assert.equal(v.pluckers?.report?.rows.length,2);
   v=dailyAttendance(s,manager,localInstant(addDays(ROSTER_WEEK,1),'06:00'));assert.equal(v.pluckers?.report,null);
 });
+test('only a saved mark for the same inactive staff member and date remains correctable', () => {
+  let s = rosterBase();
+  const original: Person = {id:'s1',workerNo:'S-01',name:'Former staff',kind:'staff',team:'coffee',staffRole:'clerk',active:true};
+  s.people.push(original, {...original,id:'s2',workerNo:'S-02',name:'Other staff'});
+  const mon = ROSTER_WEEK, tue = addDays(mon,1);
+  const mark = {personId:original.id,team:'hass',date:mon,status:'present',source:'Staff book'};
+  s = rosterAction(s,'attendance.save',mark,mon,'09:00');
+  s = rosterAction(s,'person.save',{...original,active:false},tue,'07:00',director);
+  const old = s.attendance[0];
+  const record = (changes: Record<string,unknown>) =>
+    rosterAction(s,'attendance.save',{...mark,...changes},tue,'10:00');
+  assert.throws(()=>record({date:tue}),/inactive/);
+  assert.throws(()=>record({id:old.id,date:tue}),/original person and date/);
+  assert.throws(()=>record({id:old.id,personId:'s2'}),/original person and date/);
+  assert.equal(dailyAttendance(s,clerk,localInstant(tue,'10:00')).staff.length,1);
+  assert.equal(dailyAttendance(s,clerk,localInstant(mon,'10:00')).staff[0].status,'present');
+  s = record({id:old.id,status:'absent'});
+  assert.equal(s.attendance.length,1);
+  assert.equal(s.attendance[0].status,'absent');
+  assert.equal(s.attendance[0].date,mon);
+  s = rosterAction(s,'person.save',{...original},tue,'10:15',director);
+  assert.equal(record({date:tue}).attendance.length,2);
+});
+
+test('morning attendance and leaf output compare frozen worker IDs only after both reports are final', () => {
+  const date = ROSTER_WEEK, now = localInstant(date,'18:00');
+  let s = recruitPluckers(pluckerBase(),['First','Second','Third','Fourth'],date,'06:00');
+  const [a,b,c,d] = s.people;
+  for (const person of [a,b]) {
+    s = rosterAction(s,'plucker.morningMark',{weekStart:date,date,personId:person.id,present:true},date,'09:30');
+  }
+  const view = () => dailyAttendance(s,manager,now).pluckers!;
+  assert.deepEqual(view().rows,[]);
+  s = rosterAction(s,'plucker.morningReport',{weekStart:date,date},date,'10:05');
+  assert.equal(view().morningReport?.presentCount,2);
+  assert.equal(view().rows.filter(r=>r.checkedIn).length,2);
+  assert.equal(view().reviewCount,0);
+  assert.ok(view().rows.every(r=>r.kg===undefined));
+  s = createLeafReport(s,date,[{personId:c.id,kg:11.25},{personId:a.id,kg:0},{personId:d.id,kg:0},{personId:b.id,kg:6}]);
+  const before = structuredClone(s);
+  assert.equal(view().report?.totalKg,17.25);
+  assert.equal(view().reviewCount,2);
+  assert.deepEqual(view().rows.filter(r=>r.issue).map(r=>r.workerId),[a.id,c.id]);
+  assert.equal(view().rows.find(r=>r.workerId===c.id)?.checkedIn,false);
+  assert.deepEqual(s,before);
+  s.morningPluckerReports=[];
+  assert.equal(view().reviewCount,0);
+  assert.ok(view().rows.every(r=>r.checkedIn===undefined));
+  assert.equal(view().weighed.length,2);
+});
+
 test('staff unmarked is distinct from absence and supervisor sees only assigned sector',()=>{
   let s=recruit(rosterBase(),'coffee',['Coffee worker'],ROSTER_WEEK,'06:00');s=recruit(s,'hass',['Hass worker'],ROSTER_WEEK,'06:00');
   s.people.push({id:'staff-coffee',workerNo:'S-1',name:'Coffee staff',kind:'staff',team:'coffee',active:true},{id:'staff-hass',workerNo:'S-2',name:'Hass staff',kind:'staff',team:'hass',active:true});

@@ -65,7 +65,8 @@ The real estate starts empty. Actual worker numbers, names and wage rates must b
 
 - The director can open **People & attendance → Manage staff** or **Estate settings → Staff records**. Select **Add manager** or **Add clerk**, enter the worker ID and name, check the primary team and select **Add to active staff**. Use **Add staff member** for the director, supervisors or other staff. An active Manager appears in the cash and payment forms.
 - Use **Recruitment** for weekly tea shamba, coffee and Hass workers, and for tea pluckers. Enter names and select the sector; the system assigns the weekly worker number and retains a separate unique record identity. Casual recruitment follows its Sunday–Tuesday window. Pluckers can join the current working week on any eligible day, subject to already-finalized work/payroll locks.
-- In **Wage rates**, enter the actual UGX/kg rate for tea pluckers and UGX/day rates for tea shamba, coffee and Hass casuals, with effective dates and reasons.
+- In **Wage rates**, enter UGX/kg for tea pluckers and UGX/day for tea shamba, coffee and Hass casuals. New rates must be at least UGX 1 per unit and can have up to three decimal places. Supply the effective date and reason. If positive work would round to UGX 0, check the weight and rate before requesting funds or approving payroll.
+- To correct a rate, select the original team and effective date and enter the revised amount. The latest correction applies to open payroll. Earlier versions remain in history. Approved registers show the rate used for pay and list subsequent revisions separately. A paid payroll stays locked.
 - Begin daily records from the supervisors’ books, retaining book/page references.
 
 The manager’s sign-in role and manager staff record serve different purposes. Both are needed for the cash workflow.
@@ -76,11 +77,25 @@ HORTE now starts in the **real, password-protected estate**. It has no sample wo
 
 An old browser bookmark containing `?workspace=demo` is redirected to real sign-in. Browser-only sample storage from older releases is discarded during startup and is **never imported into SQLite**. Your legitimate saved workers, receipts, food, payroll, accounts and approvals remain unchanged.
 
+## Weekly recruitment and corrections
+
+The clerk can register tea shamba, coffee and Hass workers from Sunday at 6 pm until Tuesday at 6 pm Uganda time. Before 8 am on an open day, a new worker can start that day. At or after 8 am, their first day moves to the next open day that week. If none remains, recruitment closes for that week. For a Wednesday opening after two holidays, register the workers in advance by Tuesday before 6 pm. Pluckers follow the daily leaf report and work calendar.
+
+Check the weekly ID and sector when a name matches another recruit. Confirm only for different people. The system checks all sectors and repeated names in a batch. The audit log keeps the confirmation.
+
+To fix a spelling, the manager opens **Recruitment**, finds the worker by ID and chooses **Correct spelling**. Check the name against the book, enter the reason and select **Approve correction**. The ID, sector, dates, attendance and earnings stay with that worker. Signed reports keep their original names. Approved payroll or a wage payment locks the correction.
+
+Calendar edits keep each worker’s saved start date. The manager can move an unused plucker to the current week only when the original recruitment record supports an earlier assignment error. Reopening a day does not make a scheduled future recruit eligible for this correction.
+
 ## Daily work and weekly payroll
 
 The work week is **Monday–Saturday, with Sunday off**. Payday is normally Saturday. In a short week it can be any working day from Tuesday through Friday. Business dates use **Africa/Kampala**.
 
 In **Work calendar**, the manager can plan the current or a future week. Choose a status for each day and select **Save calendar**. Everyone can view the schedule. A public holiday or estate closure skips attendance, daily field and food reports, work reminders and wages. Existing records, a live requisition and approved payroll protect the schedule from conflicting changes.
+
+Coffee and Hass activities, tea field applications and crop production require a working date. HORTE checks the activity date when saving and again at approval. Pending, returned and approved crop records keep the date open. Correct the date or cancel an incorrect unapproved record before closing that day. Store receipts, livestock care and financial transactions remain available on days off.
+
+Choosing a holiday or closed day as payday asks the manager to confirm reopening it. Check the revised schedule before saving. **Discard changes** restores the saved week.
 
 The last working day is payday. Selecting an earlier payday closes later working days. The manager must send the requisition on the previous working morning before noon Uganda time. For example, if Friday is a holiday and Saturday is payday, send on Thursday. A fully closed week has no payroll. A one-day week supports actual payroll but has no earlier working morning in the week for a request. Weeks without a saved calendar keep flexible next-day requests.
 
@@ -113,7 +128,23 @@ The director sends all funds to the manager through MTN or Airtel outside HORTE.
 4. The manager makes supplier payments. The clerk records those payments against the actual invoices in **Expenses**. Acknowledging a transfer never settles an invoice.
 5. Once the manager withdraws wage cash, the clerk opens the acknowledgement and chooses **Record wage withdrawal**. Enter the physical amount and withdrawal transaction ID. Only this amount enters payroll cash. Record any fees separately. Use **Other cash received** only for independent physical handovers.
 
+**Transfer corrections and custody**
+
+- Every new transfer is limited to UGX 5,000,000 including the withdrawal allowance. Split larger payments into separately referenced instalments. A transaction ID used for a payroll withdrawal cannot be used again on a livestock Mobile Money receipt.
+- If a manager reports the wrong credit, the manager can correct the amount with evidence. HORTE keeps the earlier reports. The director reviews any remaining discrepancy. For a genuine excess, verify that it was returned and enter the return reference before closing the transfer.
+- If the receiving account is inactive or unverified, the director checks who holds the funds and records evidence under **Mobile Money**. For a pending transfer, use **Reassign for confirmation**. The new manager confirms the credit independently. A new instalment also requires an active recipient.
+
 The wage amount still in Mobile Money follows confirmed allocations less recorded wage withdrawals. HORTE does not connect to a mobile network or verify provider messages automatically.
+
+### Withdrawal charges for Uganda Mobile Money
+
+The director selects the manager’s receiving network and enters the funding amount before charges. HORTE assumes a single agent withdrawal of the full amount. Choose **Withdraw part or split withdrawals** to exclude electronic payments or plan several cash withdrawals. Use **No withdrawal allowance** when no allowance was sent. Record only transfers actually made.
+
+For example, UGX 100,000 cash needs UGX 1,925 in agent fees and UGX 500 in withdrawal tax. The manager should receive UGX 102,425. Two withdrawals of UGX 50,000 each instead need UGX 103,500 in total. The sender’s own transfer fee is separate. Check the network quote before sending.
+
+The calculator uses the [MTN Uganda](https://www.mtn.co.ug/tariffs/mobile-money-tariffs/) and [Airtel Uganda](https://www.airtel.co.ug/airtelmoney/transaction_fees) agent tariffs checked on 26 December 2026. Update the table in `lib/mobile-money.ts` when rates change. Estimated tax is 0.5% per withdrawal rounded to whole shillings. Use separate transfers if funding plus charges exceeds UGX 5,000,000.
+
+The manager acknowledges the full wallet credit. On a discrepancy, the director checks how much was reserved for charges before accepting the split. The allowance stays outside requisition limits, wages, supplier balances and physical cash. The clerk records only actual wage cash withdrawn. The network’s actual deduction can differ from the estimate. Historical transfers keep their original figures.
 
 ### Requisition vs actual payroll
 
@@ -135,7 +166,9 @@ Check the final payroll before selecting **Send supplementary request to directo
 2. This week’s approved unpaid expense balances enter automatically. Pending items are flagged. Select any uncovered earlier balances individually and explain each one. The **manager** reviews, approves and sends the request to the director **before noon Uganda time**. Only the manager can download the PDF after release.
 3. The **director** records the transfer to the manager. The manager acknowledges receipt and the clerk records wage withdrawals. On payment day the manager approves final payroll after all actual attendance and field kilograms are recorded. The payment date on the released request sets the planned last workday. Without a released payment date or a saved calendar, Saturday remains the default.
 4. The **manager** pays each worker. In **Payroll & Cash → Payments**, the clerk records the full remaining approved balance after the worker acknowledges receipt. A successful payment changes Pay to Paid.
-5. Record cash top-ups and returns. Have the manager confirm the physical cash count. Cash reserved for unpaid wages, free cash and count discrepancies remain separate.
+5. Under **Cash & checks**, give a reason for a cash advance received before the week. Returns and counts cannot predate the week. Use the actual date for late entries.
+6. The clerk can record a return of free cash. Returning reserved wages requires a reason and independent manager review. Under **Reserved wage returns**, the manager enters handover evidence and the plan for paying workers, or rejects the request with a reason. Approval deducts the cash once. Unpaid wages stay due.
+7. The manager records the physical count and explains any difference from expected cash. A count leaves the cash ledger unchanged.
 
 The manager can reopen approved payroll before any payouts by giving a reason. HORTE retains the earlier approval. Staff attendance remains independently correctable.
 
@@ -153,21 +186,37 @@ For these daily reports, factory-weight entry opens on the following calendar da
 - Daily and monthly comparisons use dispatch dates. Cumulative percentages use matched totals.
 - Factory differences never adjust plucker wages.
 
-Attach evidence to real factory receipts and expenses: **JPG, PNG, WebP or PDF, up to 10 MB**. Authorized director, manager and clerk accounts can view it. Files are stored with the local estate data.
+On a local server, attach a **JPG, PNG, WebP or PDF up to 10 MB** to a factory receipt, expense or director transfer. Authorized director, manager and clerk accounts can view it. HORTE checks that a newly linked file belongs to the submitting account and exists at the recorded size. Private hosted uploads remain unavailable. On Supabase, enter the reference and retain the original separately.
 
 ## Read-only farm summary
 
 **Reports** fetches the latest recorded activity for the selected dates. The director, manager and clerk can print an estate summary or save a PDF. See [REPORTS_UPDATE.md](REPORTS_UPDATE.md) for the figures and existing monthly downloads.
 
+## Reading Analytics
+
+Analytics uses inclusive Uganda dates. Attendance comparisons require confirmed worker-days in both periods. A missing factory receipt leaves a gap in the chart and a blank factory weight in the CSV. Matched and pending field kilograms appear in separate daily columns.
+
+Wages appear on the work date. Payments appear on the payout date. Approved wages owed at period end include only payrolls approved and still in force on that date, less payments through that day.
+
+Sales and approved expenses appear on their invoice dates. Analytics counts buyer collections and supplier payments on their recorded payment dates, including payments against earlier invoices. Closing balances include all invoices through the selected end date. Payments without a verified date are flagged and excluded from dated cash totals. Where those dates are needed for a historical balance, Analytics shows **Unverified**. The director's weekly invoice summary and Reports continue to show the latest settlement status of the invoices selected.
+
+Food reports awaiting approval or correction count once each. Only approved issues change usage. Coffee input quantities stay separate by unit.
+
 ## Expenses, sales, reports and corrections
 
 The clerk records motorcycle, tractor and tricycle fuel, mowing, hired tea transport and other costs against the appropriate crop or shared-estate category. The clerk can edit pending expenses; the manager reviews and approves without editing their details. Approved, paid or requisition-linked details are locked. Supplier payments remain separate records with actual dates and references.
 
-Coffee and Hass harvests retain their products and units. Sales hold the buyer, product, quantity, unit, agreed price and remaining balance. Collections retain actual dates. A tea sale linked to a factory receipt must use kilograms, match known billable kilograms and use that receipt only once. A separately agreed tea settlement needs its own reference.
+**Crop stock.** Record each block’s harvest for a given day in one register. Approved Coffee and Hass harvests enter stock automatically in kilograms. Drying uses the whole fresh coffee batch and adds the approved dried weight. Hass crate and fruit counts describe the same harvest. For produce recorded only in **Production & sales**, enter the daily total per block, grade and unit. Correct that total if another load comes in. An empty grade appears as Ungraded.
+
+**Crop sales.** Choose the product and unit available on the sale date. An invoice removes the quantity immediately, including when the buyer pays later. Backdated entries must leave enough for later sales and drying. Stock carries across months. There is no automatic conversion between kilograms, crates, cartons, fruit and bags. When reviewing older records, check product names and units against the books. An older sale under a different name can appear as a shortage on its own line. If both registers contain the same crop, date and block, the approved crop register supplies the stock figure.
+
+**Invoices and payments.** Give each buyer invoice a distinct reference and use a separate payment reference for each instalment on that invoice. The sale number stays the same after an unpaid invoice date is corrected. The first collection locks the sale details. A linked tea sale requires confirmed billable kilograms and a sale date on or after the factory receipt date. Use each receipt once. A separately agreed tea settlement needs its own reference.
 
 Registers, payroll and reports export **CSV**. Print actions use the browser’s print dialog, including **Save as PDF** where available. **Activity & audit** shows actors and before/after values. Crop contribution reflects entered sales, labour and direct costs; missing records and unallocated shared expenses affect it.
 
-Use **Refresh records** for current shared data. If another person saves while you edit, reopen the refreshed record and review it before saving again. Submitted saves have operation references for retry recovery; unsaved forms are not a durable offline queue. Keep a form open until its save is confirmed.
+Use **Refresh records** for current shared data. If someone saves while you edit, choose **Cancel** on the conflict prompt to keep the form open. Copy your entries before refreshing. Reopen the latest record and check which changes are still needed. Refreshing discards unsaved input.
+
+Keep the tab open until a save is confirmed. If a response is lost, retry the same entry in that tab. HORTE reuses the original operation reference for that account. If you try a different save first, HORTE asks before retrying the earlier one. Choosing OK retries only the earlier entry and can close the current form. After closing a tab, inspect the records before entering the same transaction again.
 
 ## Foods and reminders
 
@@ -178,6 +227,8 @@ The top-bar attention bell shows role-specific tasks and refreshes independently
 ## Previous-week drafts
 
 At **Monday 00:00 Uganda time**, earlier unapproved and unfinished activities remain in **Previous-week drafts** with their original records and work weeks. They do not add to this week's approval queue or floating warnings. Open a draft to complete its original activity; the existing approval and attendance locks still apply. Earlier food and expense dates cannot be moved into another week.
+
+Earlier animal feed purchases, feeding records and returned feed entries stay in their source week. Use **Previous-week drafts** to correct or review them. For livestock, open the original record to check the animal, amount or book reference. The manager reviews routine entries and the director reviews handovers and sale reversals. A pending handover continues to reserve its funds. Stock alerts and outstanding balances stay visible across weeks.
 
 Foods and Expenses start with **Current week**, with separate **Earlier drafts** and **Approved history** views. Tea deliveries start with **Weekly overview**, while day and month views retain historical reconciliation. Approved food stock, outstanding wages and approved supplier liabilities continue to carry correctly. The attention bell separates **This week**, **Earlier drafts** and **Approved balances**.
 
@@ -210,14 +261,22 @@ Crop harvests are production records. They are recorded separately from sale inv
 
 ## Store
 
+In **Coffee**, use a distinct source-book line for each separate load or application. HORTE checks for duplicates at entry and approval. To correct an earlier draft, keep its date within the original week. Search the ledger by harvest batch ID to find the fresh and dried weights together, or by product lot to trace inputs.
+
+Select the approved harvest when recording drying. Its block fills automatically. Record the storage location separately. Recovery uses the linked harvest weight even when that harvest falls outside the report period. After changing the dates, select **Generate report** before exporting the approved records.
+
 Open **Store → Crop inputs** to register products, assign fields, receive stock and review applications. Tea operations, Coffee and Hass operations all use the same stock balance. Manager approval deducts the amount once. See [INPUTS_UPDATE.md](INPUTS_UPDATE.md) for installation and existing records.
+
+Record a product and batch once per supplier receipt. Enter distinct batches separately. To correct the date or quantity, edit the existing pending or returned receipt. Corrections to an earlier draft must stay in its original week. **Export stock CSV** follows the field and product search filters.
 
 ### Animal feeds
 
 1. In **Store → Animal feeds**, the clerk uses **Opening stock** once per product for the initial physical count. This creates no expense. Keep worker meals in **Foods**.
 2. For a purchase, choose **Receive feed**. Enter the supplier and receipt or invoice reference. Use **Add item** for all the products on one invoice. Enter the price per bag with the weight per bag, or the price per kilogram for loose quantities. Choose **Other type** for a custom product.
 3. The manager checks the weights, prices and invoice total, then approves or returns the record with a reason. On approval, the purchase creates one approved, unpaid supplier expense eligible for the usual requisition process. Enter the supplier payment in **Expenses**. Do not enter the same invoice separately there.
-4. The director can review balances, stock records and supplier payment status. **Export CSV** downloads the selected records with a row per item. Returned records can be corrected by the clerk. Approved and cancelled records are locked.
+4. The director can review balances, stock records and supplier payment status. **Export CSV** downloads the selected records with a row per item. Each approved purchase line shows the payment status from Expenses. Invoice total, paid and outstanding amounts appear only on the first line of each invoice. Returned records can be corrected by the clerk. Approved and cancelled records are locked.
+
+Combine identical feed lines in an opening count or purchase. When separate lots would otherwise look identical, enter the lot numbers from the packaging. If an older pending record contains duplicate lines, the manager can return it to the clerk for correction.
 
 The Store tracks finished poultry and cattle feeds. Record ingredients, mixing and medication in the estate books. An optional reorder level applies to the product across lots. Leaving it blank retains the previous level. Lots with an expiry date are flagged within 30 days and excluded from available stock after that date.
 
@@ -246,7 +305,8 @@ Default paths are relative to the project folder:
 | --- | --- |
 | `data/horte.sqlite` | Real records, accounts, sessions, revisions and audit data |
 | `data/uploads/` | Receipt images and PDFs |
-| `backups/<timestamp>/data/` | Complete copies made by the backup command |
+| `backups/<timestamp>/data/` | Verified local database and files, with active sign-ins cleared from the copy |
+| `backups/online-<timestamp>.json` | Manual export of the five hosted HORTE tables |
 | `backups/<timestamp>/BACKUP_INFO.txt` | Backup time and recovery notes |
 
 Data survives browser, application and computer restarts. Keep the `data` directory when updating or moving the app. Do not delete the database or uploads to troubleshoot sign-in or startup.
@@ -260,7 +320,7 @@ HORTE_DATA_DIR=C:/HORTE_Data
 
 On macOS/Linux, use an absolute path such as `HORTE_DATA_DIR=/path/to/HORTE_Data`. Stop and restart after changing it. Changing the path selects another directory; it does not move previous records automatically. Default setup needs no environment file.
 
-### Back up and restore
+### Back up and restore local records
 
 1. Let users finish saving, then **stop the server with Ctrl+C** so the database and uploads are consistent during copying.
 2. From the project folder, run:
@@ -269,12 +329,20 @@ On macOS/Linux, use an absolute path such as `HORTE_DATA_DIR=/path/to/HORTE_Data
    npm run backup
    ```
 
-3. Keep the reported `backups/<timestamp>/` folder. The command copies the complete configured data directory, including uploads, and reads `.env.local` for a custom location. It does not remove original records or older backups.
-4. Keep important backups on another drive or suitable secure storage. Backups are manual; scheduling and automatic retention are not implemented.
+3. Keep the reported `backups/<timestamp>/` folder. HORTE reads `.env.local` for a custom location, snapshots SQLite, checks database integrity and verifies the presence and size of the recorded files. The copied database excludes active sign-ins. The original stays unchanged.
+4. A folder or file ending in `.partial` is incomplete. Preserve previous backups until verification succeeds. Keep a private copy on another drive. Backups are manual.
 
 To restore, stop the server, preserve the current data directory under another name, then copy the backup’s **data directory** into the configured data location. Restart and check a known record and attachment before resuming work. Accounts and passwords return to their backup-time state. Retain the previous directory until verification is complete.
 
 To move computers, extract a fresh application copy, install dependencies and restore the complete data directory before starting. Separate running copies have separate databases; use one server for a shared estate.
+
+### Back up and verify hosted estate records
+
+Run `npm run backup:online` on a trusted computer with project dependencies installed and the server's `HORTE_DATABASE_URL` configured privately. This command reads the hosted estate in one PostgreSQL statement, writes a private JSON file under `backups/` and restores the export into a disposable in-memory PostgreSQL database for comparison. It reports the revision and record counts after verification. The local backup command stops when HORTE is configured for hosted records.
+
+To recheck a saved copy offline, run `npm run verify:online-backup -- backups/online-<timestamp>.json` with the actual filename. No live database connection is used for this check. Keep copies private and off the server.
+
+The export covers estate state, policy, business records including member assignments, audit history and attachment metadata. Supabase Auth identities, passwords, service settings and actual file contents are outside this export. Keep recovery arrangements for these separately. Before any live recovery, restore into an isolated environment, verify the owner and account mappings, and compare known transactions and balances. The verification command never replaces a live database.
 
 ## Phones and tablets on the same network
 
@@ -328,5 +396,7 @@ The project uses standard **Next.js App Router, React and TypeScript**, local co
 This version does not implement permanent-staff salary payroll, statutory accounting, electronic wage transfers, automatic factory imports or durable offline form synchronization.
 
 ### New: combined food issue reports and restocking alerts
+
+The food calculator allows 1 kg of beans per 8 people and 1 kg of posho per 4 people. Each has its own option to round to the nearest whole kilogram. With rounding off, beans count only full groups of 8 and posho keeps the exact quantity. See the [food calculator examples](FOODS_AND_NOTIFICATIONS.md#food-calculator).
 
 Open **Foods → Food calculator** for a single daily beans/posho/salt report, manager-only consolidated approval, linked stock issues, and three-day food-stock warnings. Installation and safeguards: `FOOD_DAILY_REPORT_AND_RESTOCK_UPDATE.md`.

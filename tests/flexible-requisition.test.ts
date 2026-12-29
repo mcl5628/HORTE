@@ -24,6 +24,38 @@ function fixture(){const s=emptyState();s.weeklyCasualStart=MON;s.weeklyPluckerS
 function expense(id:string,date:string,amount:number,paid=0):Expense{return {id,date,crop:'tea',category:'fuel',asset:'Tractor',supplier:'Fuel vendor',description:'Diesel for work',amount,paid,reference:id,approvedAt:instant(date).toISOString(),approvedBy:'manager',approvedByName:'Manager'};}
 
 const plan = { weekStart: MON, paymentDate: THU, requestLeafKg: 18, paymentLeafKg: 20 };
+test('legacy duplicate supplier invoices cannot enter requisitions or receive fresh funding', () => {
+  const s = fixture();
+  s.expenses = [expense('INV-001', MON, 80000)];
+  const duplicate = {...expense('other', TUE, 88000), supplier:' FUEL   Vendor ', reference:'inv 001'};
+  const conflict = (state: EstateState) => ({...state, expenses:[...state.expenses, duplicate]});
+  assert.throws(() => act(conflict(s), 'requisition.submit', plan), /Duplicate supplier invoice/);
+  const old = {...s.expenses[0], reference:''};
+  assert.throws(() => act({...s,expenses:[old,{...old,id:'copy'}]}, 'requisition.submit', plan), /missing references/);
+  const pending = {...duplicate, approvedAt:undefined};
+  assert.throws(() => act({...s,expenses:[...s.expenses,pending]}, 'expense.approve',
+    {id:pending.id,expectedVersion:null}, WED,'07:00',manager), /Duplicate supplier invoice/);
+  const submitted = act(s, 'requisition.submit', plan);
+  const id = getWeek(submitted, MON).requisition!.id;
+  const review = {weekStart:MON,id};
+  assert.throws(() => act(conflict(submitted),'requisition.approve',review,WED,'09:00',manager), /Duplicate supplier invoice/);
+  const approved = act(submitted,'requisition.approve',review,WED,'09:00',manager);
+  assert.throws(() => act(conflict(approved),'requisition.sendDirector',review,WED,'09:30',manager), /Duplicate supplier invoice/);
+  const sent = act(approved,'requisition.sendDirector',review,WED,'09:30',manager);
+  assert.throws(() => act(conflict(sent),'transfer.send',{weekStart:MON, requestId:id,amount:80000,wages:0},
+    WED,'10:00',director), /Duplicate supplier invoice/);
+});
+test('requisition rejects legacy zero rates and estimates or individual wages that round to zero', () => {
+  const s=fixture();
+  s.rates.find(r=>r.team==='coffee')!.amount=0;
+  assert.throws(()=>act(s,'requisition.submit',plan),/rate/i);
+  assert.throws(()=>act(fixture(),'requisition.submit',{...plan,paymentLeafKg:0.001}),/round to zero/);
+  const tiny=fixture();
+  tiny.dailyPluckingReports![0].rows[0].kg=0.001;
+  tiny.dailyPluckingReports![0].totalKg=0.001;
+  assert.throws(()=>act(tiny,'requisition.submit',plan),/round to zero/);
+});
+
 test('overview keeps the manager handoff private, targets the selected request and observes noon EAT', () => {
   let s = fixture();
   s.expenses = [expense('fuel',MON,7500,2000), expense('earlier',PRIOR,5000),

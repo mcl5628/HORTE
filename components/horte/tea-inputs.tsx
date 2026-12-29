@@ -12,7 +12,6 @@ import {
   CheckCircle2,
   ArrowUpRight,
   AlertTriangle,
-  CalendarDays,
   Warehouse,
   Layers3,
 } from 'lucide-react';
@@ -24,6 +23,9 @@ import {
   teaCanApprove,
   teaCanRecord,
   teaInputSummary,
+  duplicateRestock,
+  matchingTeaApplications,
+  needsRepeatReason,
   inputLedger,
   INPUT_FIELDS,
   lowStock,
@@ -31,7 +33,7 @@ import {
   teaStockKey,
   type TeaStockBalance,
 } from '@/lib/tea-inputs';
-import { exportCSV, prettyDate, todayKampala } from '@/lib/format';
+import { addDays, exportCSV, mondayOf, prettyDate, todayKampala } from '@/lib/format';
 import { Badge, Button, Empty, Field, Help, Input, Modal, PageHeading, Panel, Select, Stat } from './ui';
 
 type Tab = 'stock' | 'applications' | 'reports';
@@ -63,6 +65,7 @@ function newForm(kind: TeaInputEntry['kind'], date: string) {
     quantity: '',
     block: '',
     reference: '',
+    repeatReason: '',
     supplier: '',
     productBatch: '',
     applicationMethod: '',
@@ -85,6 +88,7 @@ function fromEntry(entry: TeaInputEntry): FormData {
     quantity: String(entry.quantity),
     block: entry.block,
     reference: entry.reference,
+    repeatReason: entry.repeatReason || '',
     supplier: entry.supplier || '',
     productBatch: entry.productBatch || '',
     applicationMethod: entry.applicationMethod || '',
@@ -116,18 +120,19 @@ export function TeaInputsPage({
   const [form, setForm] = useState<FormData>(() => newForm('opening', today));
   const [review, setReview] = useState<TeaInputEntry | null>(null);
   const [reason, setReason] = useState('');
+  const [confirmedMatch, setConfirmedMatch] = useState('');
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<'all' | TeaInputEntry['status']>('all');
   const [range, setRange] = useState({ from: `${today.slice(0, 7)}-01`, to: today });
-  const [draftRange, setDraftRange] = useState(range);
+  const validRange = !!range.from && !!range.to && range.from <= range.to && range.to <= today;
   const openedRecord = useRef<string | null>(null);
   const currentStock = useMemo(
     () => teaStockBalances(ledger, today).filter((s) => store || s.fields.includes('tea')),
     [ledger, store, today],
   );
   const report = useMemo(
-    () => teaInputSummary(state, range.from, range.to, store ? undefined : 'tea'),
-    [state, range, store],
+    () => validRange ? teaInputSummary(state, range.from, range.to, store ? undefined : 'tea') : null,
+    [state, range, store, validRange],
   );
   const awaiting = entries.filter((e) => e.status === 'pending').length;
   const pendingUse = entries.filter((e) => e.status === 'pending' && e.kind === 'application').length;
@@ -156,6 +161,17 @@ export function TeaInputsPage({
     )
     .sort((a, b) => b.date.localeCompare(a.date) || b.recordedAt.localeCompare(a.recordedAt));
   const editing = editor !== null && editor !== 'new' ? editor : null;
+  const originalWeek = editing && source(editing.field) === 'teaInput' &&
+    mondayOf(editing.date) < mondayOf(today) ? mondayOf(editing.date) : undefined;
+  const teaEntries = state.teaInputEntries ?? [];
+  const candidate = { ...form, quantity: Number(form.quantity) };
+  const duplicate = editor ? duplicateRestock(teaEntries, form, editing?.id) : undefined;
+  const reviewDuplicate = review?.status === 'pending' ? duplicateRestock(teaEntries, review, review.id) : undefined;
+  const matches = editor ? matchingTeaApplications(teaEntries, candidate, editing?.id) : [];
+  const explainRepeat = needsRepeatReason(matches, editing ?? undefined, candidate);
+  const related = review ? matchingTeaApplications(teaEntries, review, review.id) : [];
+  const matchKey = related.length ? JSON.stringify([review?.version, ...related.map(e => e.version)]) : '';
+  const missingReason = !!review && !review.repeatReason && needsRepeatReason(related, review);
 
   useEffect(() => {
     if (!recordId || openedRecord.current === recordId) return;
@@ -169,7 +185,7 @@ export function TeaInputsPage({
 
   function start(kind: TeaInputEntry['kind'], entry?: TeaInputEntry, stock?: TeaStockBalance) {
     const blank = newForm(kind, today);
-    if (kind === 'application')
+    if (store && kind === 'application')
       blank.field =
         crop !== 'all' ? crop : stock?.fields[0] || currentStock.find((s) => s.balance > 0)?.fields[0] || 'tea';
     setForm(
@@ -190,6 +206,7 @@ export function TeaInputsPage({
     const existing = editor === 'new' ? null : editor;
     const payload = {
       ...form,
+      repeatReason: explainRepeat ? form.repeatReason : undefined,
       quantity: Number(form.quantity),
       areaAcres: form.areaAcres === '' ? undefined : Number(form.areaAcres),
       reorderAt: form.reorderAt === '' ? undefined : Number(form.reorderAt),
@@ -222,7 +239,7 @@ export function TeaInputsPage({
       await dispatch(`${source(review.field)}.${kind}`, {
         id: review.id,
         version: review.version,
-        ...(kind === 'approve' ? {} : { reason }),
+        ...(kind !== 'approve' ? { reason } : matchKey ? { confirmRepeat: confirmedMatch === matchKey } : {}),
       })
     ) {
       setReview(null);
@@ -231,6 +248,7 @@ export function TeaInputsPage({
     }
   }
   function openReview(entry: TeaInputEntry) {
+    setConfirmedMatch('');
     setReason('');
     setReview(entry);
   }
@@ -248,7 +266,7 @@ export function TeaInputsPage({
         'Low stock threshold',
         'Last movement',
       ],
-      ...currentStock.map((s) => [
+      ...shownStock.map((s) => [
         s.category,
         s.product,
         s.purpose || '',
@@ -263,6 +281,7 @@ export function TeaInputsPage({
     ]);
   }
   function exportReport() {
+    if (!report) return;
     exportCSV(`horte-${store ? 'estate' : 'tea'}-inputs-${range.from}-to-${range.to}.csv`, [
       [
         'Date',
@@ -282,6 +301,8 @@ export function TeaInputsPage({
         'Recorded by',
         'Approved by',
         'Notes',
+        'Repeat explanation',
+        'Repeat confirmed by manager',
       ],
       ...report.rows.map((e) => [
         e.date,
@@ -301,6 +322,8 @@ export function TeaInputsPage({
         e.recordedByName,
         e.approvedByName || '',
         e.notes || '',
+        e.repeatReason || '',
+        e.repeatConfirmed ? 'Yes' : '',
       ]),
     ]);
   }
@@ -340,7 +363,7 @@ export function TeaInputsPage({
               </Button>
             )}
             <Button
-              disabled={busy || !currentStock.some((s) => s.balance > 0)}
+              disabled={busy}
               onClick={() => start('application')}
             >
               <FlaskConical size={16} /> Record use
@@ -357,7 +380,7 @@ export function TeaInputsPage({
         />
         <Stat
           label="Applications"
-          value={report.applicationCount}
+          value={report?.applicationCount ?? '—'}
           note="Approved in report period"
           icon={<Sprout size={19} />}
         />
@@ -420,7 +443,7 @@ export function TeaInputsPage({
                     <PackagePlus size={16} /> Receive stock
                   </Button>
                 )}
-                <Button variant="secondary" disabled={!currentStock.length} onClick={exportStock}>
+                <Button variant="secondary" disabled={!shownStock.length} onClick={exportStock}>
                   <Download size={16} /> Export stock CSV
                 </Button>
               </div>
@@ -550,40 +573,29 @@ export function TeaInputsPage({
                     <Input
                       type="date"
                       max={today}
-                      value={draftRange.from}
-                      onChange={(e) => setDraftRange((p) => ({ ...p, from: e.target.value }))}
+                      value={range.from}
+                      onChange={(e) => setRange({ ...range, from: e.target.value })}
                     />
                   </Field>
                   <Field label="To date">
                     <Input
                       type="date"
                       max={today}
-                      value={draftRange.to}
-                      onChange={(e) => setDraftRange((p) => ({ ...p, to: e.target.value }))}
+                      value={range.to}
+                      onChange={(e) => setRange({ ...range, to: e.target.value })}
                     />
                   </Field>
                 </div>
                 <div className="tea-inline-actions">
-                  <Button
-                    variant="secondary"
-                    disabled={
-                      !draftRange.from ||
-                      !draftRange.to ||
-                      draftRange.from > draftRange.to ||
-                      draftRange.to > today
-                    }
-                    onClick={() => setRange({ ...draftRange })}
-                  >
-                    <CalendarDays size={16} /> Generate report
-                  </Button>
-                  <Button variant="secondary" onClick={exportReport}>
+                  <Button variant="secondary" disabled={!report} onClick={exportReport}>
                     <Download size={16} /> Export CSV
                   </Button>
-                  <Button variant="secondary" onClick={() => window.print()}>
+                  <Button variant="secondary" disabled={!report} onClick={() => window.print()}>
                     <Printer size={16} /> Print / Save PDF
                   </Button>
                 </div>
               </div>
+              {!report ? <Help tone="warning">Choose both dates in order, ending on or before today.</Help> :
               <div className="tea-print-content">
                 <div className="tea-report-title">
                   <div>
@@ -722,7 +734,7 @@ export function TeaInputsPage({
                 <p className="muted tea-report-footer">
                   Quantities remain in their recorded units. Record purchases separately under Expenses.
                 </p>
-              </div>
+              </div>}
             </div>
           </Panel>
         </div>
@@ -846,12 +858,16 @@ export function TeaInputsPage({
         wide
       >
         <form className="stack" onSubmit={save}>
+          {(apply || originalWeek) && <Help>{originalWeek
+            ? `Keep this correction in the week of ${prettyDate(originalWeek)}. The original date was ${prettyDate(editing!.date)}.`
+            : 'Choose the work date first. Available products and quantities follow the assignments and stock for that date.'}</Help>}
           <div className="form-grid">
             <Field label="Date">
               <Input
                 type="date"
                 required
-                max={today}
+                min={originalWeek}
+                max={originalWeek ? addDays(originalWeek, apply ? 5 : 6) : today}
                 value={form.date}
                 onChange={(e) => update('date', e.target.value)}
               />
@@ -1096,13 +1112,27 @@ export function TeaInputsPage({
               placeholder="Optional application observations or stock details"
             />
           </Field>
+          {duplicate && <Help tone="warning">
+            <strong>Receipt already recorded</strong>
+            <p>{prettyDate(duplicate.date)} · {qty(duplicate.quantity)} {duplicate.unit} · {statusLabel[duplicate.status]}</p>
+            Check the existing receipt. Combine quantities for the same product and batch, or enter the distinct batch shown on the invoice.
+          </Help>}
+          {matches.length > 0 && <Help tone="warning">
+            <strong>Possible duplicate application</strong>
+            <p>The same product, date, quantity, block and book reference appear in {matches.length} other {matches.length === 1 ? 'entry' : 'entries'}. Check the field book before saving.</p>
+            {matches.map(e => <p key={e.id}>{statusLabel[e.status]} · {e.recordedByName}{e.repeatReason && ` · ${e.repeatReason}`}</p>)}
+          </Help>}
+          {explainRepeat && <Field label="Why is this a separate application?">
+            <textarea className="input" required maxLength={500} rows={2} value={form.repeatReason}
+              onChange={e => update('repeatReason', e.target.value)} />
+          </Field>}
           <div className="form-actions">
             <Button type="button" variant="secondary" onClick={() => setEditor(null)}>
               Cancel
             </Button>
             <Button
               type="submit"
-              disabled={busy || !canRecord || ((assigning || form.kind === 'opening') && !form.fields.length)}
+              disabled={busy || !canRecord || !!duplicate || (explainRepeat && !form.repeatReason.trim()) || ((assigning || form.kind === 'opening') && !form.fields.length)}
             >
               Save for manager approval
             </Button>
@@ -1197,6 +1227,21 @@ export function TeaInputsPage({
               </p>
             )}
             {review.reviewNote && <Help>Review note: {review.reviewNote}</Help>}
+            {reviewDuplicate && <Help tone="warning">
+              This receipt already includes the same product and batch on {prettyDate(reviewDuplicate.date)} ({statusLabel[reviewDuplicate.status]}).
+              Return the duplicate for correction or cancellation before approval.
+            </Help>}
+            {review.repeatReason && <p><strong>Reason for repeat</strong> · {review.repeatReason}</p>}
+            {review.repeatConfirmed && <p>Separate application confirmed by {review.approvedByName}.</p>}
+            {related.length > 0 && review.status === 'pending' && <Help tone="warning">
+              <strong>Possible duplicate application</strong>
+              <p>These entries have the same date, product, quantity, block and book reference.</p>
+              {related.map(e => <p key={e.id}>{statusLabel[e.status]} · {e.recordedByName}{e.repeatReason && ` · ${e.repeatReason}`}</p>)}
+              {manager && teaCanApprove(actor, review) && (missingReason
+                ? <p>Return an entry to the clerk to explain the repeat or correct the duplicate.</p>
+                : <label><input type="checkbox" checked={confirmedMatch === matchKey}
+                    onChange={e => setConfirmedMatch(e.target.checked ? matchKey : '')} /> I checked the field book and confirmed these are separate applications.</label>)}
+            </Help>}
             <p className="muted">
               Recorded by {review.recordedByName}
               {review.approvedAt ? ` · Approved by ${review.approvedByName}` : ' · ' + statusLabel[review.status]}
@@ -1223,7 +1268,7 @@ export function TeaInputsPage({
                       >
                         Return to clerk
                       </Button>
-                      <Button disabled={busy} onClick={() => void reviewAction('approve')}>
+                      <Button disabled={busy || !!reviewDuplicate || missingReason || (!!matchKey && confirmedMatch !== matchKey)} onClick={() => void reviewAction('approve')}>
                         <CheckCircle2 size={16} /> Approve & lock
                       </Button>
                     </>

@@ -10,7 +10,7 @@ import { workDayLabel } from '@/lib/overview';
 import { TEAM_LABELS, type PageProps, type Team } from '@/lib/types';
 import { Badge, Button, PageHeading, Panel } from './ui';
 import { ReconciliationSummary } from './payroll-reconciliation';
-import { DIRECT_TRANSFER } from '@/lib/mobile-money';
+import { DIRECT_TRANSFER, totalSent } from '@/lib/mobile-money';
 import { livestockSummary } from '@/lib/livestock';
 import { animalRegister } from '@/lib/animals';
 
@@ -34,6 +34,16 @@ function WatchList({ report: r, weekStart, open }: { report: DirectorReport; wee
     label: 'Cash count difference', detail: money(Math.abs(count.difference)) + (count.difference < 0 ? ' short' : ' over') + ' · ' + workDayLabel(count.date),
     view: 'payroll', target: { payrollTab: 'cash' },
   });
+  for (const t of r.directPending) {
+    const gross = totalSent(t);
+    alerts.push({
+      label: t.report ? 'Direct transfer discrepancy' : 'Direct transfer awaiting acknowledgement',
+      detail: t.reference + ' · ' + money(gross) + ' sent' + (t.report
+        ? ' · ' + money(t.report.amount) + ' reported · ' + money(Math.abs(gross - t.report.amount)) +
+          (gross > t.report.amount ? ' short' : ' over') : ' to ' + t.managerName),
+      view: 'payroll', target: { payrollTab: 'transfers', recordId: t.id },
+    });
+  }
   for (const request of r.requests) {
     if (request.payrollSupplement && request.funding.remaining) alerts.push({
       label: 'Supplementary payroll request',
@@ -41,9 +51,9 @@ function WatchList({ report: r, weekStart, open }: { report: DirectorReport; wee
         + ' kg planned · ' + number(request.payrollSupplement.actualKg, 3) + ' kg weighed',
       view: 'payroll', target: { payrollTab: 'transfers', recordId: request.id },
     });
-    if (request.funding.disputed) alerts.push({ label: 'Mobile Money discrepancy', detail: money(request.funding.disputed) + ' under review',
+    if (request.funding.disputed) alerts.push({ label: 'Mobile Money discrepancy', detail: money(request.funding.disputed) + ' of funding under review',
       view: 'payroll', target: { payrollTab: 'transfers', recordId: request.id } });
-    if (request.funding.pending) alerts.push({ label: 'Awaiting manager acknowledgement', detail: money(request.funding.pending) + ' sent by Mobile Money',
+    if (request.funding.pending) alerts.push({ label: 'Awaiting manager acknowledgement', detail: money(request.funding.pending) + ' in funding pending',
       view: 'payroll', target: { payrollTab: 'transfers', recordId: request.id } });
   }
   if (r.wageExcess) alerts.push({
@@ -107,7 +117,7 @@ function DailyActivity({ report: r, open }: { report: DirectorReport; open: Navi
       {data.map(d => {
         const value = d.value === null ? '—' : metric === 'attendance' ? d.attendance + ' / ' + d.eligible : number(d.value, 3);
         return <div key={d.date} className="director-bar">
-          <strong>{value}</strong>
+          <strong>{value}{metric === 'wages' && d.value !== null && d.incomplete && '*'}</strong>
           <div><i style={{ height: (d.value ?? 0) / max * 100 + '%' }}/></div>
           <span>{d.day}</span>
         </div>;
@@ -115,6 +125,8 @@ function DailyActivity({ report: r, open }: { report: DirectorReport; open: Navi
     </div>
     <p className="director-note">{metric === 'kg' ? 'Recorded field kilograms' : metric === 'attendance' ? 'Day-paid casuals present / eligible' :
       r.approved ? 'Approved earnings in UGX' : 'Recorded earnings in UGX · provisional'} · A dash means no entry.</p>
+    {metric === 'wages' && data.some(d => d.incomplete && d.value !== null) &&
+      <p className="director-note">* Partial earnings. Some attendance, weights or rates are missing.</p>}
     <Item label="Casual worker-days" value={currency(r.workforce.presentDays)}/>
     <Item label="Plucker-days with leaf" value={currency(r.workforce.pluckersWorkedDays)}/>
     <Item label="Staff days present" value={currency(r.workforce.staffPresentDays)}/>
@@ -236,6 +248,7 @@ export function DirectorDashboard({ state, actor, weekStart, setWeekStart, onNav
       </div>
       <div className="director-cash">
         {r.mobile.confirmed > 0 && <button onClick={() => payroll('transfers')}>Wages in Mobile Money <strong>{money(r.mobile.balance)}</strong><ArrowUpRight size={14}/></button>}
+        {r.mobile.confirmedCharges > 0 && <span>Withdrawal allowances confirmed <strong>{money(r.mobile.confirmedCharges)}</strong></span>}
         <span>Returned <strong>{money(cash.returned)}</strong></span>
         <span>Expected on hand <strong>{money(cash.expected)}</strong></span>
         {r.planUncovered === 0 && reconciliation && reconciliation.planned > 0 && <span>Planned wages covered</span>}

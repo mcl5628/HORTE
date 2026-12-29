@@ -18,10 +18,16 @@ export function casualClock(now = new Date()) {
   const registerWeek = addDays(mondayOf(today), next ? 7 : 0);
   return { today, day, minutes, registerWeek, localTime: local.toISOString().slice(11, 19), recruitmentOpen: next || day === 1 || (day === 2 && minutes < EVENING_CUTOFF) };
 }
+// A new day-paid worker must still have a chance to check in on the start date.
+export function casualFirstWorkDate(state: EstateState, week: string, now = new Date()) {
+  const { today, minutes } = casualClock(now);
+  const earliest = minutes < ATTENDANCE_CUTOFF ? today : addDays(today, 1);
+  return nextWorkDate(state, earliest < week ? week : earliest);
+}
 export function recruitmentOpen(state: EstateState, week: string, now = new Date()) {
   const clock = casualClock(now);
   return !!state.weeklyCasualStart && week >= state.weeklyCasualStart && week === clock.registerWeek && clock.recruitmentOpen &&
-    nextWorkDate(state, clock.today < week ? week : clock.today) <= addDays(week, 5) && !state.weeks.find(w => w.weekStart === week)?.final;
+    casualFirstWorkDate(state, week, now) <= addDays(week, 5) && !state.weeks.find(w => w.weekStart === week)?.final;
 }
 export function nextCasualSequence(state: EstateState, week: string, team: DailyTeam) {
   return 1 + state.people.reduce((max, p) => p.recruitmentWeek === week && p.team === team ? Math.max(max, p.recruitmentSequence || 0) : max, 0);

@@ -28,6 +28,17 @@ test('Pending factory weight is omitted from printed factory curve, not represen
   assert.equal(plot.fieldPoints.length, 2);
 });
 
+test('printed factory observations preserve an actual zero and break across a pending day', () => {
+  const chart = buildPrintableTeaTrend([
+    { label:'Mon', fieldKg:20, factoryKg:19 },
+    { label:'Tue', fieldKg:10, factoryKg:null },
+    { label:'Wed', fieldKg:5, factoryKg:0, matchedFieldKg:5 },
+  ]);
+  assert.deepEqual(chart.factoryPoints.map(p=>p.value),[19,0]);
+  assert.equal(chart.factoryPath.split('M').length,3);
+  assert.ok(!chart.factoryPath.includes('L'));
+});
+
 test('A one-day period prints a visible point, even without a full trend line', () => {
   const plot = buildPrintableTeaTrend([{ label: '15 Dec', fieldKg: 820.5, factoryKg: 800 }]);
   assert.equal(plot.fieldPoints.length, 1);

@@ -42,8 +42,14 @@ export function directorDashboard(state: EstateState, actor: Actor, start: strin
   const lastWorkDay = payrollEndDate(state, week);
   const dayRows = leaf.series.map(point => {
     const day = summary.daily.find(day => day.date === point.date)!;
+    const work = payroll.flatMap(row => row.daily.filter(d => d.date === day.date &&
+      !['not_recruited', 'outside_week', 'other_team', 'not_started', 'future'].includes(d.status)));
+    const recorded = work.filter(d => d.amount !== null);
+    const hasEarnings = recorded.some(d => d.amount! > 0);
+    const incomplete = recorded.length < work.length || day.casualUnconfirmed > 0;
     return { ...point, attendance: day.casualPresent, eligible: day.casualEligible,
-      wages: day.date <= today ? day.wages : null };
+      wages: day.date <= today && (hasEarnings || (recorded.length && !incomplete)) ? day.wages : null,
+      incomplete };
   });
   const earlierPaid = new Map<string, number>();
   for (const payment of state.payments) {
@@ -57,6 +63,7 @@ export function directorDashboard(state: EstateState, actor: Actor, start: strin
     mobile, weekStart: start, today, current, requests, requested: requests.reduce((sum, request) => sum + request.amount, 0),
     wagesToSend, expensesToSend, remaining: wagesToSend + expensesToSend,
     wageExcess: requests[0]?.funding.weekWageExcess ?? 0,
+    directPending: (week.transfers ?? []).filter(t => !t.requestId && !t.confirmation),
     payday, schedule, cash, reconciliation, wages, approved: !!week.final, earlier, stock,
     payrollDue: !week.final && !!payroll.length && lastWorkDay <= today,
     // Cash present before the request already reduced the requested amount.

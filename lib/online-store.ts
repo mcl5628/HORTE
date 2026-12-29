@@ -61,11 +61,13 @@ export async function onlineSnapshot(user: AuthUser) {
   // One statement keeps the revision, roles and records on the same Postgres snapshot.
   const rows = await query<{
     owner_id: string; revision: number; weekly_casual_start: string; weekly_plucker_start: string;
-    collection: string | null; record_id: string; data_json: string;
+    collection: string | null; record_id: string; data_json: string; login_id: string | null;
   }>(`select s.owner_id, s.revision, p.weekly_casual_start::text, p.weekly_plucker_start::text,
-      r.collection, r.record_id, r.data_json from horte.estate_state s
+      r.collection, r.record_id, r.data_json, login.data_json::jsonb->>'userId' as login_id from horte.estate_state s
     join horte.estate_policy p on p.id = s.id
     left join horte.estate_records r on r.collection <> '__account'
+    left join horte.estate_records login on r.collection = 'members' and login.collection = '__account'
+      and login.record_id = r.record_id
     where s.id = 'horte' and ` + allowed, [user.id, user.email]);
   if (!rows.length) throw new ApiError('This account has no active estate role. Contact the director.', 403);
   const {owner_id, revision, weekly_casual_start, weekly_plucker_start} = rows[0];

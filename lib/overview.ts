@@ -6,6 +6,17 @@ import {
 } from './domain';
 import { addDays, hasRole, mondayOf, prettyDate, weekDates } from './format';
 import type { Actor, EstateState } from './types';
+import { mobileWages, transferTotals } from './mobile-money';
+
+export function overviewWages(state: EstateState, weekStart: string, cash: { owed: number; reserved: number }) {
+  const week = getWeek(state, weekStart);
+  const wallet = mobileWages(state, week).balance;
+  const totals = transferTotals(week.transfers);
+  const pending = totals.committedWages - totals.wages;
+  const cashGap = Math.max(0, cash.owed - cash.reserved);
+  return { wallet, pending, toWithdraw: Math.min(wallet, cashGap),
+    unfunded: Math.max(0, cashGap - wallet - pending) };
+}
 
 export const workDayLabel = (date: string) =>
   prettyDate(date, { weekday: 'short', day: 'numeric', month: 'short' });

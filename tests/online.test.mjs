@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { buildSync } from 'esbuild';
 import { PGlite } from '@electric-sql/pglite';
+import { onlineSnapshot, verifyOnlineSnapshot } from '../scripts/online-snapshot.mjs';
 
 // All database and Auth calls stay inside this process. No deployment credentials needed.
 test('hosted login, director access, member roles, revision checks and logout', async t => {
@@ -153,6 +154,26 @@ test('hosted login, director access, member roles, revision checks and logout', 
   assert.equal((await get(clerk)).status,403,'old sessions must stay invalid after reassignment');
   const replacement = (await login(users.clerk)).headers.get('set-cookie').split(';')[0];
   assert.equal((await get(replacement)).status,200);
+  const refreshed = await (await get(replacement)).json();
+  assert.equal(refreshed.revision,3);
+  assert.equal(refreshed.actor.online,true);
+  for (const type of ['receipt.save','expense.save','transfer.send']) {
+    const blocked = await post(type==='transfer.send'?director:replacement,{
+      operationId:crypto.randomUUID(),revision:3,action:{type,payload:{attachmentId:'missing-online-file'}},
+    });
+    assert.equal(blocked.status,400);
+    assert.match((await blocked.json()).error,/file storage/);
+  }
+  await db.exec("set time zone 'Africa/Kampala'");
+  const snapshot = JSON.parse(JSON.stringify(await onlineSnapshot(db)));
+  await db.exec("set time zone 'UTC'");
+  assert.equal(snapshot.records.audit_log.length,3);
+  assert.ok(snapshot.records.estate_records.some(row=>row.collection==='members' && row.record_id===users.clerk.email));
+  assert.doesNotMatch(JSON.stringify(snapshot),/sb_secret|sampleTestPassword|token_hash/);
+  const restored = await verifyOnlineSnapshot(snapshot);
+  assert.equal(restored.revision,3);
+  assert.equal(restored.audit,3);
+  await assert.rejects(verifyOnlineSnapshot({...snapshot,records:{...snapshot.records,estate_policy:[]}}), /complete HORTE/);
   assert.match(header, /Max-Age=300/);
   const session = res.headers.get('x-horte-session');
   assert.ok(session);

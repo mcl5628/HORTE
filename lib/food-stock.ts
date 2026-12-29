@@ -47,7 +47,7 @@ export function foodStockAlerts(state: EstateState, date = todayKampala()): Food
       item, label: FOOD_LABELS[item], balanceKg: row.balanceKg,
       dailyNeedKg: dailyNeedGrams / 1000, reorderAtKg: dailyNeedGrams * 3 / 1000,
       daysCover: dailyNeedGrams ? Math.round(balanceGrams / dailyNeedGrams * 10) / 10 : null,
-      restockToSevenDaysKg: Math.max(0, Math.ceil((dailyNeedGrams * 7 - balanceGrams) / 1000 * 1000) / 1000),
+      restockToSevenDaysKg: Math.max(0, (dailyNeedGrams * 7 - balanceGrams) / 1000),
       source, level, pendingRestockKg: row.pendingInKg,
     };
   });

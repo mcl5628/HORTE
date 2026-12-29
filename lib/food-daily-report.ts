@@ -4,6 +4,7 @@ import { calculateDailyFood } from './food-calculator';
 import { morningPluckerReport } from './morning-pluckers';
 import { mondayOf } from './format';
 import { casualClock } from './casual-register';
+import { assertWorkDate } from './work-calendar';
 import { newId } from './id';
 
 function fail(message: string): never { throw new Error(message); }
@@ -49,7 +50,7 @@ export function canApproveFoodDailyReport(actor: Actor, report: FoodDailyReport)
 }
 
 /** One dated, audited submission covering all three foods. Approval creates
- *  all individual ledger movements atomically; pending reports consume no stock.
+ *  only positive ledger movements atomically; pending reports consume no stock.
  *  Report quantities are frozen when submitted, even if afternoon leaf figures
  *  become available later. This records actual food issued, not a future plan. */
 export function applyFoodDailyReportAction(state: EstateState, action: Action, actor: Actor, clockTime = new Date()): { before: FoodDailyReport | null; after: FoodDailyReport } {
@@ -71,7 +72,10 @@ export function applyFoodDailyReportAction(state: EstateState, action: Action, a
     if (existing && date !== existing.date) fail('Returned food reports must retain their original date and week.');
     if (reports.some(row => row.id !== existing?.id && row.date === date && row.status !== 'cancelled')) fail('A daily food report already exists for this date. Review that report instead.');
     if (hasOtherIssue(state, date)) fail('Food usage already exists for this date. Complete those entries first; do not submit a duplicate daily food report.');
-    const estimate = calculateDailyFood(state, date);
+    assertWorkDate(state, date);
+    if (payload.roundPosho !== undefined && typeof payload.roundPosho !== 'boolean') fail('Select a valid posho rounding option.');
+    if (payload.roundBeans !== undefined && typeof payload.roundBeans !== 'boolean') fail('Select a valid bean rounding option.');
+    const estimate = calculateDailyFood(state, date, {posho: payload.roundPosho === true, beans: payload.roundBeans === true});
     if (!estimate.canPrefill) fail('Complete the pluckers’ morning attendance report before submitting the daily food report.');
     if (estimate.staffNotMarked) fail(`Mark attendance for the remaining ${estimate.staffNotMarked} staff member(s) before submitting the food report.`);
     const issuedKg = issueQuantities(payload.issuedKg);
@@ -80,6 +84,7 @@ export function applyFoodDailyReportAction(state: EstateState, action: Action, a
     const report: FoodDailyReport = {
       id: existing?.id || `food_report_${newId()}`, date, weekStart: mondayOf(date), status: 'pending',
       staffPresent: estimate.staffPresent, pluckersPresent: estimate.pluckersPresent, totalPeople: estimate.totalPeople,
+      roundPosho: estimate.roundPosho, roundBeans: estimate.roundBeans,
       recommendedKg: { ...estimate.quantities }, issuedKg, source, notes: optional(payload.notes, 'Report notes'), adjustmentReason,
       morningReportId: morningPluckerReport(state, date)?.id,
       noPluckingOverride: estimate.noPluckingOverride,
@@ -105,6 +110,7 @@ export function applyFoodDailyReportAction(state: EstateState, action: Action, a
   } else if (action.type === 'foodReport.approve') {
     if (!canApproveFoodDailyReport(actor, existing)) fail('Only an independent manager may approve this pending report.');
     if (existing.date > today) fail('Future food reports cannot be approved.');
+    assertWorkDate(state, existing.date);
     if (hasOtherIssue(state, existing.date, existing.id)) fail('Food usage for this date already exists. Refuse this report to prevent double deduction.');
     if (FOOD_ITEMS.some(item => (state.foodEntries || []).some(row => row.reportId === existing.id && row.item === item))) fail('This food report has already posted stock movements.');
     const entries = state.foodEntries ??= [];
@@ -118,7 +124,7 @@ export function applyFoodDailyReportAction(state: EstateState, action: Action, a
     }));
     entries.push(...created);
     // Any missing opening balance, same-day competition or historical shortfall
-    // rejects the entire state mutation. All three food entries are atomic.
+    // rejects the entire state mutation. All issues are atomic.
     assertFoodStockTimelines(entries);
     existing.status = 'approved'; existing.approvedAt = now; existing.approvedBy = actor.id; existing.approvedByName = actor.name;
     existing.issuedEntryIds = created.map(entry => entry.id);
