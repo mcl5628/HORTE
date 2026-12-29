@@ -11,6 +11,24 @@ async function query<T extends Record<string, unknown>>(sql: string, params: unk
   try { return (await supabasePool().query<T>(sql, params)).rows; }
   catch { throw new ApiError('The online estate database could not complete this request. Please retry.', 503); }
 }
+export type OnlineFile = {
+  id: string; object_key: string; filename: string; content_type: string; size_bytes: number; uploaded_by: string;
+};
+export async function onlineFile(id: string): Promise<OnlineFile | undefined> {
+  const [row] = await query<OnlineFile>(
+    'select id,object_key,filename,content_type,size_bytes,uploaded_by from horte.attachments where id=$1', [id]);
+  return row;
+}
+export async function recordOnlineFile(file: OnlineFile) {
+  await query(`insert into horte.attachments(id,object_key,filename,content_type,size_bytes,uploaded_by)
+    values ($1,$2,$3,$4,$5,$6) on conflict (id) do nothing`,
+    [file.id, file.object_key, file.filename, file.content_type, file.size_bytes, file.uploaded_by]);
+  const saved = await onlineFile(file.id);
+  if (!saved || saved.object_key !== file.object_key || saved.uploaded_by !== file.uploaded_by ||
+      saved.content_type !== file.content_type || saved.size_bytes !== file.size_bytes)
+    throw new ApiError('This file reference is already in use. Choose the file again.', 409);
+  return saved;
+}
 const allowed = `(s.owner_id = $1 or exists (
   select 1 from horte.estate_records m where m.collection = 'members' and m.record_id = $2
     and (m.data_json::jsonb->>'active') = 'true'

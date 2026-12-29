@@ -187,7 +187,11 @@ For these daily reports, factory-weight entry opens on the following calendar da
 - Daily and monthly comparisons use dispatch dates. Cumulative percentages use matched totals.
 - Factory differences never adjust plucker wages.
 
-On a local server, attach a **JPG, PNG, WebP or PDF up to 10 MB** to a factory receipt, expense or director transfer. Authorized director, manager and clerk accounts can view it. HORTE checks that a newly linked file belongs to the submitting account and exists at the recorded size. Private hosted uploads remain unavailable. On Supabase, enter the reference and retain the original separately.
+Attach a **JPG, PNG, WebP or PDF up to 10 MB** to a record. The clerk attaches factory and expense receipts. The director attaches mobile money transfer evidence. Signed-in directors, managers and clerks can open these files. Hide PINs and unrelated personal information before uploading.
+
+On Netlify, HORTE uses the production server's `HORTE_SUPABASE_SECRET_KEY` and the Supabase project identified by `HORTE_DATABASE_URL`. The first authorized upload creates the private `horte-evidence` bucket if missing. HORTE checks its privacy, size limit and four allowed file types before issuing a signed upload URL for a unique object. Never make this bucket public or grant direct client access to it. Keep the secret key on the server.
+
+HORTE checks the uploaded size, content type and file signature before registering metadata in `horte.attachments`. Each new attachment must belong to the user submitting the record. If an upload fails, retry or retain the original and record its reference. A successful upload and a saved transaction are separate steps. An interrupted save may leave an unlinked private file. The online database export contains metadata only. Back up the private bucket separately. Local installations continue to use `data/uploads`.
 
 ## Read-only farm summary
 

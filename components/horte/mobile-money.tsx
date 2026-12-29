@@ -83,7 +83,7 @@ function SendTransfer({ props, request, onClose }: TransferFormProps & { onClose
     try {
       let attachmentId = evidence;
       if (!attachmentId && file instanceof File && file.size) {
-        attachmentId = await uploadFile(file, 'transfer');
+        attachmentId = await uploadFile(file, 'transfer', props.actor.online);
         setEvidence(attachmentId);
       }
       saved = await dispatch('transfer.send', { weekStart, ...(request ? { requestId: request.id, ...(replacement && {managerEmail:data.get('managerEmail')}) } : { direct: true, managerEmail: data.get('managerEmail') }),
@@ -144,9 +144,9 @@ function SendTransfer({ props, request, onClose }: TransferFormProps & { onClose
         </div>
         <Field label="Transaction ID"><Input {...referenceProps} placeholder="From the Mobile Money message"/></Field>
         <Field label="Sent on (Uganda time)"><Input name="sentAt" type="datetime-local" required defaultValue={sentAt}/></Field>
-        {!props.actor.online && <Field label="Transfer evidence (optional)" hint="JPG, PNG, WebP or PDF up to 10 MB. Hide PINs and personal balances.">
+        <Field label="Transfer evidence (optional)" hint="JPG, PNG, WebP or PDF up to 10 MB. Hide PINs and personal balances.">
           <Input type="file" name="proof" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={() => setEvidence(undefined)}/>
-        </Field>}
+        </Field>
         <Field label={replacement ? 'Reason and evidence for changing the receiving manager' : !request ? 'Transaction note (required)' : partial ? 'Reason for partial funding' : 'Note (optional)'}>
           <Input name="note" required={!request || !!replacement || partial} maxLength={500}/>
         </Field>

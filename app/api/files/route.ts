@@ -8,8 +8,8 @@ export async function POST(request: Request) {
   try {
     checkOrigin(request);
     const { actor } = await estate(request);
-    if (actor.online) throw new ApiError('Private online receipt storage is not yet connected.', 503);
     if (!actor.roles.includes('clerk') && !actor.roles.includes('director')) throw new ApiError('Receipt uploads require clerk access.', 403);
+    if (actor.online) return await (await import('@/lib/online-files')).uploadOnline(request, actor);
     if (Number(request.headers.get('content-length')) > 11 * 1024 * 1024) throw new ApiError('Choose a file no larger than 10 MB.', 413);
     const data = await request.formData(); const file = data.get('file');
     if (actor.roles.includes('director') && data.get('purpose') !== 'transfer') throw new ApiError('Director uploads are limited to Mobile Money evidence.', 403);

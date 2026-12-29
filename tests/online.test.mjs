@@ -18,7 +18,7 @@ test('hosted login, director access, member roles, revision checks and logout', 
     insert into horte.estate_state(id,owner_id,last_write_id) values ('horte','owner-uid','initial');
     insert into horte.estate_policy values ('horte','2026-12-14','2026-12-14');`);
   const built = buildSync({
-    stdin: { contents: "export * as auth from './app/api/auth/route'; export * as state from './app/api/state/route'; export * as accounts from './app/api/auth/accounts/route';", resolveDir: process.cwd() },
+    stdin: { contents: "export * as auth from './app/api/auth/route'; export * as state from './app/api/state/route'; export * as accounts from './app/api/auth/accounts/route'; export * as files from './app/api/files/route'; export * as download from './app/api/files/[id]/route'; export {uploadFile} from './lib/client';", resolveDir: process.cwd() },
     bundle: true, platform: 'node', packages: 'external', format: 'cjs', write: false,
     define: {
       'process.env.HORTE_DATABASE_URL': JSON.stringify('postgresql://horte_app.project:test@aws-0-eu-test-1.pooler.supabase.com:6543/postgres'),
@@ -162,7 +162,7 @@ test('hosted login, director access, member roles, revision checks and logout', 
       operationId:crypto.randomUUID(),revision:3,action:{type,payload:{attachmentId:'missing-online-file'}},
     });
     assert.equal(blocked.status,400);
-    assert.match((await blocked.json()).error,/file storage/);
+    assert.match((await blocked.json()).error,/evidence from your own account/);
   }
   await db.exec("set time zone 'Africa/Kampala'");
   const snapshot = JSON.parse(JSON.stringify(await onlineSnapshot(db)));
@@ -174,6 +174,77 @@ test('hosted login, director access, member roles, revision checks and logout', 
   assert.equal(restored.revision,3);
   assert.equal(restored.audit,3);
   await assert.rejects(verifyOnlineSnapshot({...snapshot,records:{...snapshot.records,estate_policy:[]}}), /complete HORTE/);
+  await t.test('private Supabase files use scoped uploads and verified attachment records', async () => {
+    const { files, download, uploadFile } = mod.exports;
+    const priorFetch = globalThis.fetch;
+    const objects = new Map();
+    let bucket, session = replacement;
+    const send = (cookie, data) => files.POST(new Request(origin+'/api/files',{
+      method:'POST',headers:{cookie, origin,'Content-Type':'application/json'},body:JSON.stringify(data),
+    }));
+    const open = (cookie,id) => download.GET(request(cookie),{params:Promise.resolve({id})});
+    globalThis.fetch = async (url,opts) => {
+      if (url === '/api/files') return send(session, JSON.parse(opts.body));
+      if (!url.startsWith('https://project.supabase.co/storage/v1/')) return priorFetch(url,opts);
+      const path = new URL(url).pathname.slice('/storage/v1'.length);
+      if (opts.method === 'PUT') {
+        assert.equal(opts.credentials,'omit');
+        assert.equal(opts.headers.apikey,undefined);
+        assert.equal(new URL(url).searchParams.get('token'),'single-use');
+        objects.set(path.split('/sign/')[1],opts.body);
+        return Response.json({});
+      }
+      assert.equal(opts.headers.apikey,'sb_secret_test');
+      if (path === '/bucket') {
+        bucket = JSON.parse(opts.body);
+        assert.equal(bucket.public,false);
+        assert.equal(bucket.file_size_limit,10*1024*1024);
+        return Response.json({});
+      }
+      if (path === '/bucket/horte-evidence') return bucket ? Response.json(bucket) : Response.json({statusCode:'404'},{status:400});
+      if (path.startsWith('/object/upload/sign/')) {
+        assert.equal(opts.headers['x-upsert'],'false');
+        return Response.json({url:path+'?token=single-use'});
+      }
+      const file = objects.get(path.split('/authenticated/')[1]);
+      if (!file) return new Response(null,{status:404});
+      if (opts.headers.Range) return new Response(file.slice(0,12),{status:206,headers:{
+        'Content-Type':file.type,'Content-Range':'bytes 0-11/'+file.size,
+      }});
+      return new Response(file,{headers:{'Content-Type':file.type,'Content-Length':String(file.size)}});
+    };
+    try {
+      const file = new File(['%PDF-1.4 private test receipt'],'receipt.pdf',{type:'application/pdf'});
+      const prepare = {action:'prepare',purpose:'receipt',name:file.name,type:file.type,size:file.size};
+      assert.equal((await send('',prepare)).status,401);
+      assert.equal((await send(director,prepare)).status,403);
+      assert.equal((await send(replacement,{...prepare,purpose:'transfer'})).status,403);
+      assert.equal((await send(replacement,{...prepare,size:11*1024*1024})).status,400);
+      const id = await uploadFile(file,undefined,true);
+      assert.equal((await open('',id)).status,401);
+      const view = await open(director,id);
+      assert.equal(view.status,200);
+      assert.equal(view.headers.get('cache-control'),'private, no-store');
+      assert.equal(await view.text(),await file.text());
+      assert.equal((await send(replacement,{...prepare,action:'finish',id})).status,200);
+      assert.equal((await send(director,{...prepare,purpose:'transfer',action:'finish',id})).status,404);
+      assert.equal((await db.query('select id from horte.attachments')).rows.length,1);
+      bucket.public=true;
+      assert.equal((await send(replacement,prepare)).status,503);
+      bucket.public=false;
+      await assert.rejects(uploadFile(new File(['invalid content'],'fake.pdf',{type:file.type}),undefined,true),/contents/);
+      session=director;
+      const proof=await uploadFile(file,'transfer',true);
+      const expense = attachmentId => post(replacement,{revision:3,operationId:crypto.randomUUID(),action:{type:'expense.save',
+        payload:{date:refreshed.actor.today,crop:'shared',category:'fuel',asset:'Tractor',supplier:'Test vendor',description:'Diesel invoice',amount:50000,reference:'INV-01',attachmentId}}});
+      assert.equal((await expense(proof)).status,400);
+      const saved=await expense(id);
+      assert.equal(saved.status,200,await saved.clone().text());
+      assert.equal((await saved.json()).state.expenses[0].attachmentId,id);
+      objects.clear();
+      assert.equal((await open(replacement,id)).status,404);
+    } finally { globalThis.fetch = priorFetch; }
+  });
   assert.match(header, /Max-Age=300/);
   const session = res.headers.get('x-horte-session');
   assert.ok(session);

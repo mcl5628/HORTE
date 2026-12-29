@@ -95,18 +95,21 @@ export async function mutate(request: Request) {
   if (body.revision !== current.revision) throw new ApiError('Another record was saved while you were editing. Review the latest records before saving again.', 409);
   const { type, payload } = body.action;
   if (['transfer.send', 'expense.save', 'receipt.save'].includes(type) && payload.attachmentId !== undefined) {
-    if (!db) throw new ApiError('Online file storage is unavailable. Keep the original and enter the reference instead.');
     const evidence = payload.attachmentId;
     const existing = type === 'expense.save' ? current.state.expenses : type === 'receipt.save' ? current.state.receipts : [];
     const retained = existing.some(record => record.id === payload.id && record.attachmentId === evidence);
     if (typeof evidence !== 'string') throw new ApiError('Choose a valid attachment.');
-    const file = await db.prepare('SELECT object_key, size_bytes, uploaded_by FROM attachments WHERE id = ?').bind(evidence)
-      .first<{ object_key: string; size_bytes: number; uploaded_by: string }>();
-    if (!file || (!retained && file.uploaded_by !== current.actor.id) || !/^[a-f0-9-]{36}$/.test(file.object_key))
-      throw new ApiError('Upload the evidence from your own account.');
-    const info = await stat(join(db.directory, 'uploads', file.object_key)).catch(() => null);
-    if (!info?.isFile() || info.size !== file.size_bytes)
-      throw new ApiError('The attachment is missing or incomplete. Upload the original again.');
+    if (db) {
+      const file = await db.prepare('SELECT object_key, size_bytes, uploaded_by FROM attachments WHERE id = ?').bind(evidence)
+        .first<{ object_key: string; size_bytes: number; uploaded_by: string }>();
+      if (!file || (!retained && file.uploaded_by !== current.actor.id) || !/^[a-f0-9-]{36}$/.test(file.object_key))
+        throw new ApiError('Upload the evidence from your own account.');
+      const info = await stat(join(db.directory, 'uploads', file.object_key)).catch(() => null);
+      if (!info?.isFile() || info.size !== file.size_bytes)
+        throw new ApiError('The attachment is missing or incomplete. Upload the original again.');
+    } else {
+      await (await import('./online-files')).checkOnlineFile(evidence, current.actor.id, retained, type === 'transfer.send');
+    }
   }
   const next = applyAction(current.state, body.action, current.actor);
   const now = new Date().toISOString();
