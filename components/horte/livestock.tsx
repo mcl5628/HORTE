@@ -7,7 +7,7 @@ import { activeHolderIds, availableForSale, canReview, livestockSummary, livesto
 import { calculateAmount } from '@/lib/domain';
 import { LivestockPrices } from './livestock-prices';
 import { EGGS_PER_TRAY, eggLabel } from '@/lib/eggs';
-import { SalesReceipt } from './sales-receipt';
+import { ReceiptNumber, SalesReceipt } from './sales-receipt';
 import { EggCount } from './egg-count';
 import { EggCollection, type EggSelection } from './egg-collection';
 import { receivingManagers } from '@/lib/mobile-money';
@@ -39,6 +39,8 @@ function Details({ entry: e, ledger }: { entry: LivestockEntry; ledger: Ledger }
   return <div>
     <strong>{description(e)}</strong>
     {sale && <div><strong>{saleReference(sale)}</strong> · {prettyDate(sale.date)} · {products[sale.product!]} · {quantity(sale.product!,sale.quantity!)} · {money(sale.total!)}
+      {sale.buyerPhone && <div>Buyer phone · {sale.buyerPhone}</div>}
+      {sale.buyerAddress && <div>Buyer address · {sale.buyerAddress}</div>}
       {invoice && <div>Balance {money(sale.total! - invoice.confirmed)} · {money(invoice.pending)} pending · {money(invoice.balance)} left to collect</div>}
       {reversal && <Badge tone="amber">{reversal.status === 'approved' ? 'Reversed' : 'Reversal requested'}</Badge>}
     </div>}
@@ -105,6 +107,7 @@ function EntryForm({ form, close, props }: { form: Form; close: () => void; prop
       <div className="form-grid">
         <Field label="Date"><Input name="date" type="date" required min={form.sale?.date} max={actor.today || todayKampala()} value={date}
           onChange={e => { setDate(e.target.value); setAnimalId(''); if (sale) setPaid(''); }}/></Field>
+        {sale && <ReceiptNumber state={state}/>}
         {!payment && !handover && <>
           {!sale && <Field label="Movement"><Select name="kind" value={kind} onChange={e => {
             const next = e.target.value as Movement;
@@ -140,7 +143,11 @@ function EntryForm({ form, close, props }: { form: Form; close: () => void; prop
           {sale && date && (!animal || animalId) && (!maximum || Number(qty) > maximum) &&
             <div className="full"><Help>{!maximum ? 'No stock available for this sale.' : 'Quantity exceeds available stock.'} Check approved stock and pending sales, use or losses.</Help></div>}
           {sale && <>
-            <Field label="Buyer"><Input name="buyer" required maxLength={100}/></Field>
+            <Field label="Buyer name"><Input name="buyer" required maxLength={100} autoComplete="off"/></Field>
+            <Field label="Buyer phone number"><Input name="buyerPhone" type="tel" required maxLength={32} autoComplete="off" placeholder="07XX XXX XXX"/></Field>
+            <Field className="full" label="Buyer address" hint="Enter the village or street, town and district as they should appear on the receipt.">
+              <Input name="buyerAddress" required maxLength={200} autoComplete="off"/>
+            </Field>
             <div className="full"><Help>{price?.unitPrice
               ? <><strong>{money(price.unitPrice)} per {units[product]}</strong> · Set by {price.recordedName} from {prettyDate(price.effectiveFrom)}</>
               : !date ? 'Choose a sale date.' : animal && !animalId ? 'Select an animal or batch to see the selling price.' :
@@ -187,7 +194,7 @@ export function LivestockPage(props: PageProps) {
   const ledger = { entries, summary };
   const animals = animalRegister(entries);
   const active = activeHolderIds(state);
-  const sales = summary.sales.filter(({ sale }) => [sale.buyer, products[sale.product!], sale.animalLabel, sale.date, sale.reference, saleReference(sale)]
+  const sales = summary.sales.filter(({ sale }) => [sale.buyer, sale.buyerPhone, sale.buyerPhone?.replace(/\D/g,''), products[sale.product!], sale.animalLabel, sale.date, sale.reference, saleReference(sale)]
     .join(' ').toLowerCase().includes(buyerSearch.trim().toLowerCase()));
   const clerk = actor.roles.includes('clerk'), manager = actor.roles.includes('manager');
   const holder = summary.holders.get(actor.id);
@@ -281,16 +288,16 @@ export function LivestockPage(props: PageProps) {
       </Panel>
       <Panel>
         <div className="toolbar"><h2>Sales & buyer payments</h2>
-          <SearchInput value={buyerSearch} onChange={setBuyerSearch} placeholder="Find invoice, buyer, product or tag"/>
+          <SearchInput value={buyerSearch} onChange={setBuyerSearch} placeholder="Find invoice, buyer, phone, product or tag"/>
         </div>
         {!sales.length ? <Empty title={buyerSearch ? 'No matching sales' : 'No approved sales yet'} description={buyerSearch ? 'Try a different buyer or product.' : 'Approved sales appear here for printing and later payments.'}/> :
           <div className="table-wrap"><table className="data-table"><thead><tr><th>Buyer & date</th><th>Product</th><th>Sale total</th>
             <th>Customer copy</th><th>Confirmed</th><th>Pending</th><th>Balance due</th>{clerk && <th>Payment</th>}</tr></thead>
             <tbody>{sales.map(({ sale, confirmed, pending, balance }) => <tr key={sale.id}>
-              <td>{sale.buyer}<small>{saleReference(sale)}</small><small>{prettyDate(sale.date)}</small></td>
+              <td>{sale.buyer}{sale.buyerPhone && <small>{sale.buyerPhone}</small>}<small>{saleReference(sale)}</small><small>{prettyDate(sale.date)}</small></td>
               <td>{products[sale.product!]} · {quantity(sale.product!, sale.quantity!)}
                 {sale.unitPrice && <small>{money(sale.unitPrice)} per {saleUnit(sale)}</small>}</td>
-              <td>{money(sale.total!)}</td><td><SalesReceipt state={state} sale={sale} paid={confirmed}/></td>
+              <td>{money(sale.total!)}</td><td><SalesReceipt state={state} sale={sale} paid={confirmed} dispatch={props.dispatch}/></td>
               <td>{money(confirmed)}</td><td>{money(pending)}</td><td><strong>{money(sale.total! - confirmed)}</strong>
                 {pending > 0 && <small>{money(balance)} still to collect</small>}</td>
               {clerk && <td>{reversalFor(entries,sale.id) ? 'Reversal requested' : <div className="stack">{balance > 0 ? <Button variant="secondary" onClick={() => setForm({ kind: 'payment', sale, balance })}>Record payment</Button>

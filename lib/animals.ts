@@ -36,6 +36,39 @@ export interface Animal extends AnimalProfile {
   id: string;
   date: string;
   description: string;
+  closedOn?: string;
+}
+
+// Count whole calendar months from the original birthday. If the day does not
+// exist in the target month, its last day is the anniversary (including Feb 29).
+export function animalAge(born: string, asOf: string): string | undefined {
+  const start = Date.parse(born), end = Date.parse(asOf);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end ||
+    new Date(start).toISOString().slice(0,10) !== born || new Date(end).toISOString().slice(0,10) !== asOf) return;
+  const [year, month, day] = born.split('-').map(Number);
+  const [toYear, toMonth] = asOf.split('-').map(Number);
+  let months = (toYear - year) * 12 + toMonth - month;
+  const anniversary = (n: number) => {
+    const last = new Date(Date.UTC(year, month + n, 0)).getUTCDate();
+    return Date.UTC(year, month - 1 + n, Math.min(day, last));
+  };
+  if (anniversary(months) > end) months--;
+  const days = (end - anniversary(months)) / 86400000;
+  const unit = (n: number, name: string) => n ? n + ' ' + name + (n === 1 ? '' : 's') : '';
+  return [unit(Math.floor(months / 12), 'year'), unit(months % 12, 'month'), unit(days, 'day')]
+    .filter(Boolean).join(' ') || '0 days';
+}
+
+export function animalAgeLabel(animal: Animal, today: string) {
+  const asOf = animal.closedOn || today;
+  if (animal.born) return animalAge(animal.born, asOf) ?? 'Unknown';
+  // Older profiles could be entered without a birth date. Registration only
+  // proves a minimum age, and a clerk's free-text estimate is historical.
+  if (animal.source === 'birth') {
+    const minimum = animalAge(animal.date, asOf);
+    if (minimum && minimum !== '0 days') return 'At least ' + minimum;
+  }
+  return animal.age ? animal.age + ' (estimated at registration)' : 'Unknown';
 }
 
 export function fixedSex(stage: Stage): Sex | undefined {
@@ -64,6 +97,7 @@ export function animalRegister(entries: LivestockEntry[], date = '9999-12-31') {
       a.stage = e.stage!;
       a.sex = fixedSex(a.stage) || a.sex;
     }
+    if (a.count === 0) a.closedOn = e.date;
   }
   return [...animals.values()].sort((a,b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
 }
@@ -155,12 +189,13 @@ export function prepareAnimal(entries: LivestockEntry[], e: LivestockEntry, p: R
       !Number.isFinite(Date.parse(born)) || addDays(born,0) !== born)) throw Error('Check the birth or hatch date.');
     const source = field(p.source, 'source', true);
     if (!['existing','opening','birth','purchase','other'].includes(source)) throw Error('Select a registration source.');
+    if (source === 'birth' && !born) throw Error(species === 'cattle' ? 'Enter the date of birth.' : 'Enter the hatch date.');
     const size = count(p.count);
     if (species === 'cattle' && size !== 1) throw Error('Register one ear tag at a time.');
     e.product = species;
     e.profile = {
       code: codeFor(p.code, entries, species), species, stage, sex: sex as Sex, born, source, count: size,
-      name: field(p.name, 'name'), breed: field(p.breed, 'breed'), age: field(p.age, 'estimated age'),
+      name: field(p.name, 'name'), breed: field(p.breed, 'breed'), age: born ? '' : field(p.age, 'estimated age'),
     };
     if (source !== 'existing') e.quantity = size;
     return;

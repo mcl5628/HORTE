@@ -7,7 +7,10 @@ import { FOOD_ITEMS, FOOD_LABELS, FOOD_KIND_LABELS, canApproveFood, canRecordFoo
 import { foodStockAlerts } from '@/lib/food-stock';
 import { addDays, exportCSV, money, mondayOf, number, prettyDate, todayKampala } from '@/lib/format';
 import { inWorkWeek } from '@/lib/work-weeks';
-import { FoodCalculator, type FoodCalculatorPreset } from './food-calculator';
+import { closure } from '@/lib/work-calendar';
+import { foodComparison, hasOtherIssue } from '@/lib/food-daily-report';
+import { calculateDailyFood } from '@/lib/food-calculator';
+import { FoodCalculator } from './food-calculator';
 import { Badge, Button, Empty, Field, Help, Input, Modal, PageHeading, Panel, SearchInput, Select } from './ui';
 
 const FOOD_ICONS = { beans: Bean, posho: Wheat, salt: FlaskConical };
@@ -65,7 +68,6 @@ export function Foods({ state, actor, dispatch, busy, notify, recordId, initialR
   const [editKind, setEditKind] = useState<FoodEntryKind>('restock');
   const [editItem, setEditItem] = useState<FoodItem>('beans');
   const [entryDate, setEntryDate] = useState(today);
-  const [calculatorPreset, setCalculatorPreset] = useState<FoodCalculatorPreset | null>(null);
   const [reviewing, setReviewing] = useState<FoodEntry | null>(null);
   const openedRecord = useRef<string | undefined>(undefined);
   const [reasonAction, setReasonAction] = useState<'return' | 'cancel' | null>(null);
@@ -77,6 +79,11 @@ export function Foods({ state, actor, dispatch, busy, notify, recordId, initialR
   const [draftTo, setDraftTo] = useState(range.to);
   const working = busy || saving;
   const report = useMemo(() => foodReport(state, range.from, range.to), [state, range]);
+  const comparison = useMemo(() => foodComparison(state, range.from, range.to), [state, range]);
+  const todayReport = state.foodDailyReports?.find(row => row.date === today && row.status !== 'cancelled');
+  const previousUsage = !todayReport && hasOtherIssue(state, today);
+  const closed = closure(state, today);
+  const feeding = todayReport ?? calculateDailyFood(state, today);
   const scopedEntries = scope === 'current' ? currentEntries : scope === 'drafts' ? earlierDrafts.filter(entry => draftWeek === 'all' || inWorkWeek(entry.date, draftWeek)) : entries.filter(entry => ['approved', 'cancelled'].includes(entry.status) && (historyWeek === 'all' || inWorkWeek(entry.date, historyWeek)));
   const pending = scopedEntries.filter(entry => entry.status === 'pending');
   const returned = scopedEntries.filter(entry => entry.status === 'returned');
@@ -99,6 +106,9 @@ export function Foods({ state, actor, dispatch, busy, notify, recordId, initialR
 
   useEffect(() => {
     if (!recordId || openedRecord.current === recordId) return;
+    if (recordId === 'daily-food-' + today) {
+      openedRecord.current = recordId; setCalculatorReportDate(today); setTab('calculator'); return;
+    }
     const foodGroup = (state.foodDailyReports || []).find(report => report.id === recordId);
     if (foodGroup) { openedRecord.current = recordId; setTab('calculator'); setCalculatorReportDate(foodGroup.date); return; }
     const entry = (state.foodEntries || []).find(record => record.id === recordId);
@@ -109,17 +119,16 @@ export function Foods({ state, actor, dispatch, busy, notify, recordId, initialR
     setScope(week === currentWeek ? 'current' : ['pending', 'returned'].includes(entry.status) ? 'drafts' : 'history');
     setDraftWeek(week); setHistoryWeek(week); setReviewing(entry);
     setReasonAction(null); setReason(''); setConfirmApproval(false);
-  }, [recordId, state.foodEntries, state.foodDailyReports, currentWeek]);
+  }, [recordId, state.foodEntries, state.foodDailyReports, currentWeek, today]);
 
   function chooseScope(next: 'current' | 'drafts' | 'history') { setScope(next); setStatus('all'); setPage(0); }
 
-  function openEntry(kind: FoodEntryKind, item?: FoodItem, entry?: FoodEntry, preset?: FoodCalculatorPreset) {
+  function openEntry(kind: FoodEntryKind, item?: FoodItem, entry?: FoodEntry) {
     if (!editable || working || (entry && !['pending', 'returned'].includes(entry.status))) return;
     const openingDay = todayKampala();
     setToday(openingDay);
     // Capture the date on opening; later clock updates never change a clerk's draft.
-    setEntryDate(entry?.date || preset?.date || openingDay);
-    setCalculatorPreset(entry ? null : preset || null);
+    setEntryDate(entry?.date || openingDay);
     const preferred = item || (itemFilter === 'all' ? 'beans' : itemFilter);
     setEditing(entry || null);
     setEditKind(entry?.kind || kind);
@@ -156,7 +165,7 @@ export function Foods({ state, actor, dispatch, busy, notify, recordId, initialR
     try {
       if (await dispatch('food.save', payload)) {
         setEditorOpen(false);
-        if (!editing) { const week = mondayOf(entryDate); setScope(week < currentWeek ? 'drafts' : 'current'); setDraftWeek(week); setStatus('all'); setSearch(''); setItemFilter('all'); setKindFilter('all'); setPage(0); if (calculatorPreset) setTab('ledger'); }
+        if (!editing) { const week = mondayOf(entryDate); setScope(week < currentWeek ? 'drafts' : 'current'); setDraftWeek(week); setStatus('all'); setSearch(''); setItemFilter('all'); setKindFilter('all'); setPage(0); }
       }
     }
     catch { notify('The food entry could not be saved. Keep the form open and try again when the server is available.', 'error'); }
@@ -191,6 +200,8 @@ export function Foods({ state, actor, dispatch, busy, notify, recordId, initialR
       ['Awaiting approval (excluded)', report.pendingCount, 'Returned for correction (excluded)', report.returnedCount], [],
       ['Food', 'Starting stock kg', 'Opening counts in period kg', 'Restocked kg', 'Used kg', 'Closing stock kg', 'Recorded restock cost UGX', 'Approved entries'],
       ...report.rows.map(row => [row.label, row.openingKg, row.openingAddedKg, row.restockedKg, row.usedKg, row.closingKg, row.restockCost, row.approvedEntries]), [],
+      ['Approved daily reports compared', comparison.days], ['Food', 'Expected kg', 'Actual kg', 'Difference kg'],
+      ...comparison.rows.map(row => [FOOD_LABELS[row.item], row.expected, row.actual, row.difference]), [],
       ['Daily approved usage'], ['Date', 'Beans kg', 'Posho kg', 'Salt kg', 'Combined kg'],
       ...report.daily.map(day => [day.date, day.beans, day.posho, day.salt, day.totalKg]), [],
       ['Approved movements in period'], ['Date', 'Food', 'Movement', 'Quantity kg', 'Source reference', 'Supplier', 'Issued to', 'Meal / purpose', 'People served', 'Restock cost UGX', 'Notes', 'Recorded by', 'Recorded at UTC', 'Approved by', 'Approved at UTC'],
@@ -208,7 +219,7 @@ export function Foods({ state, actor, dispatch, busy, notify, recordId, initialR
   return <div className="foods-page stack">
     <PageHeading eyebrow="ESTATE STORES" title="Foods" description="Beans, posho and salt — from the store to each day’s meals.">
       {tab === 'ledger' ? <Button variant="secondary" onClick={exportLedger} disabled={!filtered.length}><Download />Export ledger</Button> : tab === 'report' ? <><Button variant="secondary" disabled={rangeChanged} onClick={exportReport}><Download />Export report</Button><Button variant="secondary" disabled={rangeChanged} onClick={() => window.print()}><Printer />Print / PDF</Button></> : null}
-      {editable && <><Button variant="secondary" disabled={working} onClick={() => openEntry('restock')}><PackagePlus />Restock</Button><Button disabled={working} onClick={() => openEntry('usage')}><Soup />Daily usage</Button></>}
+      {editable && <><Button variant="secondary" disabled={working} onClick={() => openEntry('restock')}><PackagePlus />Restock</Button></>}
     </PageHeading>
     {stockLevels.some(level => level.level === 'low' || level.level === 'critical') && <div className="food-replenishment-alert" role="status"><span><PackagePlus size={20}/><strong>Restock attention</strong></span><p>Approved stores stock is running low. The warning level is three feeding days; one day or less is critical. Pending restocks are excluded until approved.</p><div>{stockLevels.filter(level => ['low','critical'].includes(level.level)).map(level => <span key={level.item}><strong>{level.label}: {number(level.balanceKg,3)} kg</strong>{level.daysCover === null ? 'Empty' : ` · about ${number(level.daysCover,1)} days left`}</span>)}</div></div>}
     <div className="foods-tabbar food-screen-only" aria-label="Food views">
@@ -218,6 +229,19 @@ export function Foods({ state, actor, dispatch, busy, notify, recordId, initialR
     </div>
 
     {tab === 'ledger' ? <>
+      <Panel className="food-daily-main">
+        <div className="panel-header food-daily-title">
+          <div><div className="eyebrow"><Soup size={16}/> TODAY’S FEEDING</div><h2>{prettyDate(today)}</h2>
+            <p>{closed || 'One daily issue for permanent staff and tea pluckers only.'}</p></div>
+          {todayReport ? <FoodStatus status={todayReport.status}/> : !closed && <Badge tone={previousUsage ? 'neutral' : 'amber'}>{previousUsage ? 'See individual issues below' : 'Not recorded'}</Badge>}
+        </div>
+        {!closed && !previousUsage && <>
+          <div className="food-daily-report-people"><span>Staff present <strong>{feeding.staffPresent}</strong></span><span>Tea pluckers <strong>{feeding.pluckersPresent}</strong></span><span>People to feed <strong>{feeding.totalPeople}</strong></span></div>
+          <Button disabled={working} onClick={() => {setCalculatorReportDate(today); setTab('calculator');}}>
+            <Soup/>{editable && todayReport?.status === 'returned' ? 'Correct today’s report' : todayReport ? 'View today’s report' : editable ? 'Record daily usage' : 'View food calculator'}
+          </Button>
+        </>}
+      </Panel>
       {outstandingReports.length > 0 && <Help tone="warning">
         Daily reports this week · {outstandingReports.filter(row => row.status === 'pending').length} awaiting approval · {outstandingReports.filter(row => row.status === 'returned').length} returned for correction.
         <Button variant="ghost" onClick={() => { setCalculatorReportDate(outstandingReports[0].date); setTab('calculator'); }}>View daily reports</Button>
@@ -263,13 +287,21 @@ export function Foods({ state, actor, dispatch, busy, notify, recordId, initialR
         </tr>)}</tbody></table></div><div className="food-pagination food-screen-only"><span>{shownPage * PAGE_SIZE + 1}–{Math.min((shownPage + 1) * PAGE_SIZE, filtered.length)} of {filtered.length} matching entries</span><div><Button variant="ghost" disabled={shownPage === 0} onClick={() => setPage(shownPage - 1)} aria-label="Previous food ledger page"><ChevronLeft size={17} />Previous</Button><Button variant="ghost" disabled={shownPage >= pages - 1} onClick={() => setPage(shownPage + 1)} aria-label="Next food ledger page">Next<ChevronRight size={17} /></Button></div></div></> : <Empty title={scope === 'drafts' ? 'No earlier food drafts in this view' : entries.length ? 'No entries in this view' : 'Start with the food in your store'} description={scope === 'drafts' ? 'Completed entries move to approved history. Choose another earlier week or clear the filters.' : entries.length ? 'Use Earlier drafts for unfinished previous weeks, or Approved history for completed records.' : 'Record the measured opening quantity for each food, then record new supplies and the amounts used each day. Stock starts changing after manager approval.'}>{scope === 'current' && !entries.length && editable && <Button variant="secondary" disabled={working} onClick={() => openEntry('opening')}>Record opening stock</Button>}</Empty>}
       </Panel>
       <p className="food-footer-note food-screen-only"><LockKeyhole size={15} />Approved records stay locked. Restock costs are for stock records; supplier expenses and payments are recorded separately on Expenses.</p>
-    </> : tab === 'calculator' ? <FoodCalculator state={state} today={today} actor={actor} dispatch={dispatch} notify={notify} initialDate={calculatorReportDate || (recordId && (state.foodDailyReports || []).find(report => report.id === recordId)?.date)} canRecord={editable} busy={working} onUse={(item, preset) => openEntry('usage', item, undefined, preset)} /> : <>
+    </> : tab === 'calculator' ? <FoodCalculator state={state} today={today} actor={actor} dispatch={dispatch} notify={notify} initialDate={calculatorReportDate || (recordId && (state.foodDailyReports || []).find(report => report.id === recordId)?.date)} canRecord={editable} busy={working} /> : <>
       <Panel className="food-report-controls food-screen-only"><div className="panel-header"><div><h2>Choose your reporting period</h2><p>Totals include both the starting and ending dates.</p></div><CalendarRange size={21} /></div><form className="food-range-form" onSubmit={generateReport}><Field label="From date"><Input type="date" min="1900-01-01" max={today} value={draftFrom} onChange={event => setDraftFrom(event.target.value)} required /></Field><Field label="To date"><Input type="date" min={draftFrom || '1900-01-01'} max={today} value={draftTo} onChange={event => setDraftTo(event.target.value)} required /></Field><Button type="submit"><CalendarRange size={17} />Generate report</Button></form><div className="food-range-presets"><span>Quick periods</span><Button variant="ghost" onClick={() => generateReport(undefined, { from: today, to: today })}>Today</Button><Button variant="ghost" onClick={() => generateReport(undefined, { from: mondayOf(today), to: today })}>This week</Button><Button variant="ghost" onClick={() => generateReport(undefined, { from: `${today.slice(0, 7)}-01`, to: today })}>This month</Button></div>{rangeChanged && <p className="food-range-unsaved">Choose Generate report to apply the dates before viewing, exporting or printing.</p>}</Panel>
       {!rangeChanged && <>
       <div className="food-report-heading"><div><div className="eyebrow">APPROVED FOOD USAGE</div><h2>{prettyDate(range.from)} – {prettyDate(range.to)}</h2><p>All quantities in kilograms · Uganda dates · Approved records only</p></div><Badge tone="green"><ShieldCheck size={13} />&nbsp;Approved entries</Badge></div>
       {(report.pendingCount > 0 || report.returnedCount > 0) && <Help tone="warning">This period has <strong>{report.pendingCount} pending</strong> and <strong>{report.returnedCount} returned</strong> records, including daily reports. Totals update after approval.</Help>}
       <div className="food-report-totals">{report.rows.map(row => <div className={`food-report-total food-${row.item}`} key={row.item}><FoodName item={row.item} /><strong>{number(row.usedKg, 3)} <small>kg used</small></strong></div>)}</div>
       <Panel className="food-report-panel"><div className="panel-header"><div><h2>Stock movement summary</h2><p>Starting stock + opening counts + restocks − usage = closing stock.</p></div></div><div className="table-wrap"><table className="data-table food-summary-table"><thead><tr><th>Food</th><th className="numeric">Starting kg</th><th className="numeric">Opening counts kg</th><th className="numeric">Restocked kg</th><th className="numeric">Used kg</th><th className="numeric">Closing kg</th><th className="numeric">Restock cost UGX</th></tr></thead><tbody>{report.rows.map(row => <tr key={row.item}><td><FoodName item={row.item} /></td><td className="numeric">{number(row.openingKg, 3)}</td><td className="numeric">{number(row.openingAddedKg, 3)}</td><td className="numeric">{number(row.restockedKg, 3)}</td><td className="numeric"><strong>{number(row.usedKg, 3)}</strong></td><td className="numeric"><strong>{number(row.closingKg, 3)}</strong></td><td className="numeric">{number(row.restockCost, 0)}</td></tr>)}</tbody></table></div><p className="food-table-note">Starting stock is the balance before {prettyDate(range.from)}. “Opening counts” are first stock counts entered within this period. Restock cost includes only costs entered on approved restocks; it is not a payment total.</p></Panel>
+      <Panel className="food-report-panel">
+        <div className="panel-header"><div><h2>Expected and actual usage</h2>
+          <p>{comparison.days} approved daily {comparison.days === 1 ? 'report' : 'reports'} in this period. Earlier individual issues have no saved estimate and are excluded here.</p>
+        </div></div>
+        {comparison.days > 0 && <div className="table-wrap"><table className="data-table"><thead><tr><th>Food</th><th className="numeric">Expected kg</th><th className="numeric">Actual kg</th><th className="numeric">Difference kg</th></tr></thead>
+          <tbody>{comparison.rows.map(row => <tr key={row.item}><td><FoodName item={row.item}/></td><td className="numeric">{number(row.expected,3)}</td><td className="numeric">{number(row.actual,3)}</td>
+            <td className="numeric"><Badge tone={row.difference > 0 ? 'red' : 'neutral'}>{row.difference > 0 ? '+' : ''}{number(row.difference,3)}</Badge></td></tr>)}</tbody></table></div>}
+      </Panel>
       <Panel className="food-report-panel"><div className="panel-header"><div><h2>Daily food used</h2><p>{report.daily.length} {report.daily.length === 1 ? 'day with' : 'days with'} approved usage in this period.</p></div><Soup size={20} /></div>{report.daily.length ? <div className="table-wrap"><table className="data-table food-daily-table"><thead><tr><th>Date</th><th className="numeric">Beans kg</th><th className="numeric">Posho kg</th><th className="numeric">Salt kg</th></tr></thead><tbody>{report.daily.map(day => <tr key={day.date}><td>{prettyDate(day.date)}</td><td className="numeric">{number(day.beans, 3)}</td><td className="numeric">{number(day.posho, 3)}</td><td className="numeric">{number(day.salt, 3)}</td></tr>)}</tbody><tfoot><tr><td>Period total</td>{report.rows.map(row => <td key={row.item} className="numeric">{number(row.usedKg, 3)}</td>)}</tr></tfoot></table></div> : <Empty title="No approved usage in this period" description="Usage will appear here after its manager approval. Days without an approved entry are not treated as confirmed zero usage." />}<p className="food-table-note">Only days with approved usage are listed. A missing day means no approved usage was recorded for that day.</p></Panel>
       <p className="food-footer-note">Report prepared from {report.entries.length} approved movements. Export includes the summary, daily usage and the supporting movement details.</p>
       </>}
@@ -281,15 +313,15 @@ export function Foods({ state, actor, dispatch, busy, notify, recordId, initialR
         {editing?.reviewNote && <div className="food-form-notice"><Help tone="warning"><strong>Manager’s review:</strong> {editing.reviewNote}</Help></div>}
         {staleEditing && <div className="food-form-notice"><Help tone="warning">This entry has changed. Close this form and reopen its latest details before editing.</Help></div>}
         <fieldset disabled={working || staleEditing} className="food-form-fieldset"><div className="form-grid">
-          <Field label="Food *"><Select value={editItem} onChange={event => setEditItem(event.target.value as FoodItem)}>{FOOD_ITEMS.map(item => <option key={item} value={item} disabled={!editing && editKind === 'opening' && !formOpening.includes(item)}>{FOOD_LABELS[item]}</option>)}</Select></Field>
-          <Field label="Movement *"><Select value={editKind} onChange={event => changeKind(event.target.value as FoodEntryKind)}>{Object.entries(FOOD_KIND_LABELS).map(([kind, label]) => <option key={kind} value={kind} disabled={!editing && kind === 'opening' && formOpening.length === 0}>{label}</option>)}</Select></Field>
-          <Field label={`${editKind === 'usage' ? 'Usage' : editKind === 'opening' ? 'Count' : 'Received'} date *`}><Input type="date" name="date" min={oldEditWeek || "1900-01-01"} max={oldEditWeek ? addDays(oldEditWeek, 6) : today} value={entryDate} onChange={event => setEntryDate(event.target.value)} required /></Field>
-          <Field label="Quantity (kg) *" hint="Use kilograms, including decimals: 0.5 kg = 500 g."><Input type="number" name="quantityKg" min={editKind === 'opening' ? '0' : '0.001'} max="1000000000" step="0.001" inputMode="decimal" defaultValue={editing?.quantityKg ?? calculatorPreset?.quantityKg ?? ''} required /></Field>
+          <Field label="Food *"><Select value={editItem} disabled={editing?.kind === 'usage'} onChange={event => setEditItem(event.target.value as FoodItem)}>{FOOD_ITEMS.map(item => <option key={item} value={item} disabled={!editing && editKind === 'opening' && !formOpening.includes(item)}>{FOOD_LABELS[item]}</option>)}</Select></Field>
+          <Field label="Movement *"><Select value={editKind} disabled={editing?.kind === 'usage'} onChange={event => changeKind(event.target.value as FoodEntryKind)}>{Object.entries(FOOD_KIND_LABELS).filter(([kind]) => kind !== 'usage' || editing?.kind === 'usage').map(([kind, label]) => <option key={kind} value={kind} disabled={!editing && kind === 'opening' && formOpening.length === 0}>{label}</option>)}</Select></Field>
+          <Field label={`${editKind === 'usage' ? 'Usage' : editKind === 'opening' ? 'Count' : 'Received'} date *`}><Input type="date" name="date" min={oldEditWeek || "1900-01-01"} max={oldEditWeek ? addDays(oldEditWeek, 6) : today} value={entryDate} readOnly={editing?.kind === 'usage'} onChange={event => setEntryDate(event.target.value)} required /></Field>
+          <Field label="Quantity (kg) *" hint="Use kilograms, including decimals: 0.5 kg = 500 g."><Input type="number" name="quantityKg" min={editKind === 'opening' ? '0' : '0.001'} max="1000000000" step="0.001" inputMode="decimal" defaultValue={editing?.quantityKg ?? ''} required /></Field>
           <div className="food-form-balance full"><span>Approved {FOOD_LABELS[editItem].toLowerCase()} stock now</span><strong>{number(selectedBalance.balanceKg, 3)} kg</strong><small>{editKind === 'usage' ? 'Usage approval checks that enough approved stock existed on every affected date.' : editKind === 'opening' ? 'Enter the first measured balance once. A verified empty store may be recorded as 0 kg.' : 'New supplies enter the stock balance after manager approval.'}</small></div>
           {editKind === 'restock' && <><Field label="Supplier"><Input name="supplier" maxLength={150} defaultValue={editing?.supplier || ''} placeholder="Supplier or market" /></Field><Field label="Total purchase cost (UGX)" hint="Optional total for this entry; this does not record a cash payment."><Input name="totalCost" type="number" min="0" max="1000000000" step="1" inputMode="numeric" defaultValue={editing?.totalCost ?? ''} placeholder="Amount for this food" /></Field></>}
-          {editKind === 'usage' && <><Field label="Issued to"><Input name="recipient" maxLength={150} defaultValue={editing?.recipient || ''} placeholder="Cook, kitchen or recipient" /></Field><Field label="Meal / purpose"><Input name="meal" maxLength={150} defaultValue={editing?.meal || ''} placeholder="For example: workers’ lunch" /></Field><Field label="People served" hint="Optional headcount for this issue."><Input name="peopleServed" type="number" min="0" max="1000000000" step="1" inputMode="numeric" defaultValue={editing?.peopleServed ?? calculatorPreset?.peopleServed ?? ''} /></Field></>}
+          {editKind === 'usage' && <><Field label="Issued to"><Input name="recipient" maxLength={150} defaultValue={editing?.recipient || ''} placeholder="Cook, kitchen or recipient" /></Field><Field label="Meal / purpose"><Input name="meal" maxLength={150} defaultValue={editing?.meal || ''} placeholder="For example: workers’ lunch" /></Field><Field label="People served" hint="Optional headcount for this issue."><Input name="peopleServed" type="number" min="0" max="1000000000" step="1" inputMode="numeric" defaultValue={editing?.peopleServed ?? ''} /></Field></>}
           <Field label="Source book / voucher reference *" className="full" hint="Keep a traceable reference to the original record."><Input name="source" maxLength={250} defaultValue={editing?.source || ''} placeholder="For example: Stores book, page 12" required /></Field>
-          <Field label="Notes" className="full"><textarea name="notes" className="input" maxLength={2000} defaultValue={editing?.notes || (calculatorPreset ? `Calculator suggestion for ${calculatorPreset.date}: ${calculatorPreset.staffPresent} staff present, ${calculatorPreset.pluckersPresent} pluckers marked present in the morning report; ${calculatorPreset.reportStatus === 'final-zero' ? 'final leaf figure is zero; staff only' : calculatorPreset.morningStatus === 'final' ? 'based on final morning attendance' : 'no pluckers expected'}. Clerk to verify actual food issued against the store book.` : '')} placeholder="Any supporting details about this food entry" /></Field>
+          <Field label="Notes" className="full"><textarea name="notes" className="input" maxLength={2000} defaultValue={editing?.notes || ''} placeholder="Any supporting details about this food entry" /></Field>
         </div></fieldset><div className="form-actions"><Button type="button" variant="secondary" disabled={working} onClick={() => setEditorOpen(false)}>Cancel</Button><Button type="submit" disabled={working || staleEditing}>{working ? 'Saving…' : editing?.status === 'returned' ? 'Resubmit for approval' : editing ? 'Save for approval' : 'Submit for approval'}</Button></div>
       </form>
     </Modal>

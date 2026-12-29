@@ -7,21 +7,11 @@ import type { Actor, Dispatch, EstateState, FoodItem } from '@/lib/types';
 import { calculateDailyFood } from '@/lib/food-calculator';
 import { FOOD_ITEMS, FOOD_LABELS } from '@/lib/food';
 import { number, prettyDate } from '@/lib/format';
-import { Badge, Button, Field, Help, Input, Panel } from './ui';
+import { Badge, Field, Help, Input, Panel } from './ui';
 import { FoodDailyReportDesk } from './food-daily-report';
 
 const ICONS = { posho: Wheat, beans: Bean, salt: FlaskConical };
 const RULES: Record<FoodItem, string> = { posho: '1 kg serves 4 people', beans: '1 kg serves 8 people', salt: '500 g per feeding day' };
-
-export interface FoodCalculatorPreset {
-  date: string;
-  quantityKg: number;
-  peopleServed: number;
-  staffPresent: number;
-  pluckersPresent: number;
-  morningStatus: string;
-  reportStatus: string;
-}
 
 interface Props {
   state: EstateState;
@@ -32,11 +22,9 @@ interface Props {
   dispatch: Dispatch;
   notify: (message: string, kind?: 'success' | 'error') => void;
   initialDate?: string;
-  onUse: (item: FoodItem, preset: FoodCalculatorPreset) => void;
 }
 
-/** Informational until a clerk deliberately prepares a normal food usage draft. */
-export function FoodCalculator({ state, today, canRecord, busy, onUse, actor, dispatch, notify, initialDate }: Props) {
+export function FoodCalculator({ state, today, canRecord, busy, actor, dispatch, notify, initialDate }: Props) {
   const [date, setDate] = useState(initialDate || today);
   const [historyId, setHistoryId] = useState<string>();
   const [rounding, setRounding] = useState<{key: string; posho: boolean; beans: boolean}>();
@@ -60,12 +48,10 @@ export function FoodCalculator({ state, today, canRecord, busy, onUse, actor, di
     result[item] = {
       approved: usage.filter(entry => entry.status === 'approved').reduce((total, entry) => total + entry.quantityKg, 0),
       pending: usage.filter(entry => entry.status === 'pending' || entry.status === 'returned').length,
-      exists: usage.length > 0,
     };
     return result;
-  }, {} as Record<FoodItem, { approved: number; pending: number; exists: boolean }>), [state.foodEntries, shownDate]);
+  }, {} as Record<FoodItem, { approved: number; pending: number }>), [state.foodEntries, shownDate]);
 
-  const groupReport = !!active;
   const final = estimate.morningStatus === 'final' || estimate.noPluckingOverride;
   return <section className="food-calculator stack" aria-label="Daily food calculator">
     <Panel className="food-calculator-hero">
@@ -73,7 +59,7 @@ export function FoodCalculator({ state, today, canRecord, busy, onUse, actor, di
         <div>
           <div className="eyebrow"><Calculator size={16} /> DAILY MEAL PLANNING</div>
           <h2>Food calculator</h2>
-          <p>Plan morning meals using present staff and the submitted pluckers’ morning attendance report. Tea shamba, coffee and Hass casuals are excluded. Weighing and wages remain separate.</p>
+          <p>Meals cover permanent staff marked present and tea pluckers on the morning attendance report. All other casual workers are excluded.</p>
         </div>
         <div className="food-calculator-date"><Field label="Feeding date"><Input aria-label="Feeding date" type="date" min="1900-01-01" max={today} value={shownDate} onChange={event => chooseDate(event.target.value || today)} /></Field><small><CalendarDays size={13} /> Uganda calendar date</small></div>
       </div>
@@ -89,7 +75,7 @@ export function FoodCalculator({ state, today, canRecord, busy, onUse, actor, di
       {estimate.morningStatus === 'pending' && !estimate.noPluckingOverride && <Help tone="warning">The morning plucker report is missing. Open Daily Register → Tea pluckers → Morning attendance, mark workers Present before 10:00 AM EAT and create the morning report. After the deadline only the saved marks can be reported; they cannot be changed.</Help>}
       {estimate.noPluckingOverride && estimate.morningStatus === 'final' && <Help tone="warning">The morning register has recorded check-ins, but the final leaf report is 0 kg. HORTE therefore calculates food for staff only. This does not change food usage already recorded or approved.</Help>}
       {estimate.reportStatus === 'final-plucking' && estimate.morningStatus === 'pending' && <Help tone="warning">The afternoon weighing report exists, but it cannot replace missing morning attendance for food planning.</Help>}
-      {estimate.staffNotMarked > 0 && <Help tone="warning">{estimate.staffNotMarked} active {estimate.staffNotMarked === 1 ? 'staff member has' : 'staff members have'} no attendance mark on this date. Only confirmed Present staff are counted; check the staff register if necessary.</Help>}
+      {estimate.staffNotMarked > 0 && <Help tone="warning">{estimate.staffNotMarked} active {estimate.staffNotMarked === 1 ? 'staff member has' : 'staff members have'} no attendance mark on this date. Only staff marked present are counted. {shownDate < today ? 'Attendance is locked for this date.' : 'Complete the staff register before submitting.'}</Help>}
     </Panel>
 
     <div className="food-calculator-grid">
@@ -111,11 +97,10 @@ export function FoodCalculator({ state, today, canRecord, busy, onUse, actor, di
           {item === 'beans' && !options.beans && <small>Only full groups of 8 count</small>}
           <div className="food-calculator-recorded"><span>Already approved for day</span><strong>{number(prior.approved, 3)} kg</strong></div>
           {prior.pending > 0 && <small className="food-calculator-pending">{prior.pending} unapproved usage {prior.pending === 1 ? 'entry' : 'entries'} also recorded</small>}
-          {canRecord && <Button variant="secondary" disabled={busy || amount === 0 || prior.exists || groupReport || !estimate.canPrefill} onClick={() => onUse(item, { date: shownDate, quantityKg: amount, peopleServed: estimate.totalPeople, staffPresent: estimate.staffPresent, pluckersPresent: estimate.pluckersPresent, morningStatus: estimate.morningStatus, reportStatus: estimate.reportStatus })}>{groupReport ? 'Use consolidated report' : prior.exists ? 'Usage already recorded' : amount === 0 ? '0 kg calculated' : !estimate.canPrefill ? 'Morning report required' : 'Use in daily usage'}</Button>}
         </div>;
       })}
     </div>
-    <FoodDailyReportDesk state={state} actor={actor} dispatch={dispatch} notify={notify} busy={busy} date={shownDate} estimate={estimate} current={current} onChooseDate={chooseDate}/>
-    <div className="food-calculator-explainer"><Info size={18}/><span>These are <strong>planning quantities</strong>, not proof of food issued. They do not alter stock. The clerk can submit one consolidated report using the actual issued quantities; manager approval deducts only the foods issued. Individual usage entries remain available for days without a consolidated report. On days with pluckers, submit the morning attendance report before using the estimate. A later final 0 kg leaf report changes the displayed estimate to staff-only but never alters previously recorded food issues.</span><LockKeyhole size={18}/></div>
+    <FoodDailyReportDesk state={state} actor={actor} dispatch={dispatch} notify={notify} busy={busy} today={today} date={shownDate} estimate={estimate} current={current} onChooseDate={chooseDate}/>
+    <div className="food-calculator-explainer"><Info size={18}/><span>These are <strong>planning quantities</strong>, not proof of food issued. They do not alter stock. The clerk can submit one consolidated report using the actual issued quantities; manager approval deducts only the foods issued. Select an earlier working day to submit a missed report with an explanation. On days with pluckers, submit the morning attendance report before using the estimate. A later final 0 kg leaf report changes the displayed estimate to staff-only but never alters previously recorded food issues.</span><LockKeyhole size={18}/></div>
   </section>;
 }

@@ -7,6 +7,8 @@ import {
   CalendarDays,
   CircleAlert,
   CookingPot,
+  Milk,
+  Egg,
   Download,
   Eye,
   Leaf,
@@ -17,6 +19,8 @@ import {
   Warehouse,
 } from 'lucide-react';
 import type { FarmReport } from '@/lib/farm-report';
+import { products } from '@/lib/livestock';
+import { eggLabel } from '@/lib/eggs';
 import { CROP_LABELS, TEAM_LABELS, type EstateState, type Actor } from '@/lib/types';
 import { currency, number, prettyDate, todayKampala } from '@/lib/format';
 import { Button, Field, Input, Select } from './ui';
@@ -119,13 +123,62 @@ function Highlights({ items }: { items: [string, string][] }) {
     </div>
   );
 }
+function LivestockSummary({ l }: { l: EstateReport['livestock'] }) {
+  const eggs = l.rows.find(row => row.product === 'eggs')!;
+  return <>
+    <Section title="Livestock production" icon={<Milk />}>
+      <Figures rows={[
+        ['Milk collected', fmt(l.milk) + ' L'],
+        ['Morning / evening', fmt(l.morning) + ' L / ' + fmt(l.evening) + ' L'],
+        ['Eggs collected', eggLabel(l.eggs)],
+        ['Eggs available', eggLabel(eggs.available)],
+        ['Registered milking cows', fmt(l.milking)],
+        ['Registered laying hens', fmt(l.layers)],
+      ]}/>
+      <p>Animal counts and available eggs are at period end. Total milk includes any entries recorded without a session.</p>
+    </Section>
+    <Section title="Livestock proceeds · UGX" icon={<Banknote />}>
+      <Figures rows={[
+        ['Sales in period', currency(l.sales)],
+        ['Net buyer collections', currency(l.collected)],
+        ['Net received by director', currency(l.handedOver)],
+        ['Held by managers at close', currency(l.held)],
+        ['Awaiting handover confirmation', currency(l.pendingHandover)],
+        ['Still to collect at close', currency(l.due)],
+        ['Awaiting payment confirmation', currency(l.awaiting)],
+      ]}/>
+      <p>Collections and handovers include earlier sales and deduct refunds. Pending handovers remain in manager balances.</p>
+    </Section>
+    <Section wide title="Livestock stock movements" icon={<Egg />}>
+      <Table label="Livestock stock movements"
+        headers={['Product', 'Carried in', 'Added', 'Produced', 'Sold', 'Used', 'Lost', 'Closing', 'Reserved', 'Available']}
+        rows={l.rows.map(row => [
+          products[row.product] + (row.product === 'milk' ? ' (L)' : ''), fmt(row.opening), fmt(row.added),
+          fmt(row.produced), fmt(row.sold), fmt(row.used), fmt(row.lost), fmt(row.closing), fmt(row.reserved), fmt(row.available),
+        ])}/>
+      <p>Egg counts include loose eggs. Additions include opening counts entered during this period. Approved movements determine closing stock. Pending sales, use and losses reserve stock.</p>
+    </Section>
+    <Section title="Livestock sales · UGX" icon={<Banknote />}>
+      <Table label="Livestock sales by product" headers={['Product', 'Sales', 'Confirmed', 'Balance']}
+        rows={l.rows.map(row => [products[row.product], currency(row.value), currency(row.received), currency(row.outstanding)])}/>
+      <p>Balances include unconfirmed payments on sales from this period.</p>
+    </Section>
+    <Section title="Animal feed · kg" icon={<Warehouse />}>
+      <Table label="Animal feed" headers={['Feed', 'Used', 'Available']}
+        rows={l.feed.map(row => [row.name, fmt(row.used), fmt(row.available)])}/>
+      <p>Approved feeding during the period and usable stock at close. Expired feed is excluded from availability.</p>
+    </Section>
+  </>;
+}
 function EstateSummary({ r }: { r: EstateReport }) {
   const { tea: t, workforce: w, coffee, hass, expenses: e, sales: s, payroll: p, inputs } = r;
+  const l = r.livestock;
   const pending = [
     ['Expenses', r.pending.expenses],
     ['Food', r.pending.food],
     ['Coffee', r.pending.coffee],
     ['Hass', r.pending.hass],
+    ['Livestock', r.pending.livestock],
     ['Store and tea', r.pending.storeAndTea],
   ].filter(([, count]) => count);
   const matched = t.matchedFieldKg > 0;
@@ -137,7 +190,7 @@ function EstateSummary({ r }: { r: EstateReport }) {
           ['Tea dispatched', kg(t.fieldKg)],
           ['Coffee harvested', kg(coffee.harvested)],
           ['Hass harvested', kg(hass.kg)],
-          ['Recorded sales · UGX', currency(s.recordedTotal)],
+          ['Estate sales · UGX', currency(s.recordedTotal + l.sales)],
         ]}
       />
       <div className="farm-grid">
@@ -186,6 +239,7 @@ function EstateSummary({ r }: { r: EstateReport }) {
             <p>Shown separately because these entries can overlap the crop reports.</p>
           </Section>
         )}
+        <LivestockSummary l={l} />
         <Section wide title="People and attendance" icon={<UsersRound />}>
           <Table
             label="Day-paid attendance"
@@ -219,8 +273,8 @@ function EstateSummary({ r }: { r: EstateReport }) {
         </Section>
         <Section title="Sales and expenses · UGX" icon={<Banknote />}>
           <Table
-            label="Sales by crop"
-            headers={['Crop', 'Sales', 'Received', 'Due']}
+            label="Estate sales by sector"
+            headers={['Sector', 'Sales', 'Received', 'Balance']}
             rows={[
               ...s.byCrop.map((c) => [
                 CROP_LABELS[c.crop],
@@ -228,11 +282,12 @@ function EstateSummary({ r }: { r: EstateReport }) {
                 currency(c.received),
                 currency(c.total - c.received),
               ]),
+              ['Livestock', currency(l.sales), currency(l.received), currency(l.sales - l.received)],
               [
                 <b key="total">Total</b>,
-                currency(s.recordedTotal),
-                currency(s.receivedTotal),
-                currency(s.outstandingTotal),
+                currency(s.recordedTotal + l.sales),
+                currency(s.receivedTotal + l.received),
+                currency(s.outstandingTotal + l.sales - l.received),
               ],
             ]}
           />
@@ -242,7 +297,7 @@ function EstateSummary({ r }: { r: EstateReport }) {
               ['Paid / outstanding', currency(e.paidAmount) + ' / ' + currency(e.unpaidAmount)],
             ]}
           />
-          <p>Received and paid amounts reflect the latest status of these records.</p>
+          <p>Crop sales and expenses reflect the latest payment status. Livestock sales include confirmed payments through the end date.</p>
         </Section>
         <Section title="Casual payroll and cash · UGX" icon={<Banknote />}>
           <Figures

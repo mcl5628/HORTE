@@ -104,7 +104,8 @@ The day view and six-day register use the same records. Weekly worker rows retai
 - Weekly day-paid casuals earn one day for **Present**. The clerk checks the supervisor's attendance book before the daily 08:00 cutoff. After the cutoff, a previously marked worker can be unchecked under the existing rule; older days remain locked.
 - Before **10:00 AM Uganda time**, the clerk marks pluckers Present in **Daily Register → Tea pluckers → Morning attendance** and submits a locked morning register report for the Food Calculator. Later, tea pluckers earn strictly from their individual **field kilograms**. Enter each eligible plucker's daily kilograms, including a confirmed zero where appropriate, then select **Create report**. This freezes the daily field total and creates the corresponding delivery.
 - Weekly recruits appear in their chosen sector. Recruitment identities and sectors remain controlled; approved work is not silently reassigned.
-- The staff register covers the director, manager, clerk and supervisors. Staff attendance and official duty do not create casual wages or permanent-staff salary calculations.
+- In **Daily register → Staff attendance**, the clerk taps **Present** or **Absent** in Day view or the weekly grid. Each tap saves immediately. A new mark uses the home sector and records HORTE staff register as the source. Use **Details** for the actual work sector, a supervisor’s book reference or notes. Tapping the other status keeps those details.
+- Staff attendance locks at midnight Uganda time. Earlier dates remain available for review. Unmarked days stay blank and cannot be filled retrospectively. Holidays and closed days follow the work calendar. Staff attendance does not create casual wages or permanent-staff salary calculations.
 - **People & attendance** summarizes today's attendance by sector. Pluckers appear after the final daily weighing report; zero kilograms is not proof of physical absence.
 
 The manager can change rates with an effective work date. Each day uses that date’s rate, including records entered late. Quantities and rates support three decimal places; each worker’s daily earnings are rounded to a whole UGX using exact calculations. Approved payroll retains its saved figures when later rates are entered.
@@ -170,7 +171,7 @@ Check the final payroll before selecting **Send supplementary request to directo
 6. The clerk can record a return of free cash. Returning reserved wages requires a reason and independent manager review. Under **Reserved wage returns**, the manager enters handover evidence and the plan for paying workers, or rejects the request with a reason. Approval deducts the cash once. Unpaid wages stay due.
 7. The manager records the physical count and explains any difference from expected cash. A count leaves the cash ledger unchanged.
 
-The manager can reopen approved payroll before any payouts by giving a reason. HORTE retains the earlier approval. Staff attendance remains independently correctable.
+The manager can reopen approved payroll before any payouts by giving a reason. HORTE retains the earlier approval. Staff attendance follows its own same-day correction window, even if casual payroll has closed.
 
 Cash is tracked by payroll week. Returning cash does not cancel unpaid wages. Supplier payments and buyer collections are recorded against their own expense/sale records and do not automatically become payroll funding.
 
@@ -190,7 +191,7 @@ On a local server, attach a **JPG, PNG, WebP or PDF up to 10 MB** to a factory r
 
 ## Read-only farm summary
 
-**Reports** fetches the latest recorded activity for the selected dates. The director, manager and clerk can print an estate summary or save a PDF. See [REPORTS_UPDATE.md](REPORTS_UPDATE.md) for the figures and existing monthly downloads.
+**Reports** fetches the latest recorded activity for the selected dates. The director, manager and clerk can print an estate summary or save a PDF. Livestock includes milk by session, egg collections, stock movements, feed, approved sales and proceeds. Closing figures include earlier balances. Pending sales reserve stock. The sales table tracks payments against invoices in the period, while collections and handovers include cash movements for earlier invoices. Use **Monthly CSV downloads → Livestock** for a spreadsheet.
 
 ## Reading Analytics
 
@@ -220,7 +221,13 @@ Keep the tab open until a save is confirmed. If a response is lost, retry the sa
 
 ## Foods and reminders
 
-**Foods** has a morning Food Calculator using staff Present plus the finalized pluckers' **morning attendance report**, independent of the afternoon kilogram total. A finalized 0 kg leaf report changes the estimate to staff-only, and actual recorded food usage remains independently approved. Foods also records beans, posho and salt: one approved opening count per food, new supplies and daily usage in kilograms. The clerk creates and edits unapproved entries; the manager approves them or returns them for correction. Approved stock is opening stock plus restocks minus usage. Date-range reports show daily and period totals with CSV and Print/PDF exports. Pending records never inflate available stock.
+**Foods** uses one daily usage report for beans, posho and salt. Select **Record daily usage** in the stock ledger or choose a feeding date in **Food calculator**. Only permanent staff marked present and tea pluckers in the final morning attendance report count. A final 0 kg leaf report switches the estimate to staff only. Submitted reports retain the headcount and estimates saved when submitted.
+
+The clerk enters actual quantities and the store reference, explaining any difference from the calculator. The manager approves the complete report or returns it for correction. Approval deducts all issued quantities together and locks the report. A confirmed zero issue appears in the usage report. Existing individual kitchen issues can still be reviewed and corrected on their original date. They prevent a second report. Opening counts and multiple distinct restocks remain separate.
+
+After midnight in Uganda, a missed report requires a late submission reason. Unmarked staff stay excluded. A missing required morning plucker report must be completed first. If nobody eligible is recorded present, only zero usage can be submitted. Returned reports retain the original submission history.
+
+**Usage report → This week** compares approved daily reports with their saved estimates. The comparison excludes older individual issues without estimates. The stock ledger, date-range totals, CSV and Print/PDF still include approved movements.
 
 The top-bar attention bell shows role-specific tasks and refreshes independently of open forms. Floating reminders count down to established attendance and recruitment deadlines in Uganda time. Reminders operate while HORTE is open. See [FOODS_AND_NOTIFICATIONS.md](FOODS_AND_NOTIFICATIONS.md) for the full workflow and limits.
 
@@ -253,7 +260,13 @@ For egg sales, the clerk enters full trays only. The sale total is the tray coun
 
 ## Sales receipts and available stock
 
-Open **Livestock → Sales** to find an approved sale by buyer, product, date or ear tag. For crops, open **Production & sales → Sales & collections**. Choose **Print receipt**, review the customer copy and select **Print / Save PDF**. Use **Print invoice** when no payment is confirmed. The same sale number appears on reprints. A receipt shows the cumulative amount received, with any remaining balance and payments awaiting confirmation. Printing does not change stock or create a payment.
+Open **Finance → Receipt book**. **Book** shows one sale at a time. Turn pages with Previous and Next, enter a five-digit receipt number and select Go, or return to Latest. **Register** lists numbered sales and supports search by buyer, phone, product and number. Filter by sale dates, product and status. **Archive** keeps earlier sales under their original references, including when a later payment is recorded.
+
+Record each sale once in **Production & sales → Sales & collections** or **Livestock → Sales**. Coffee, Hass avocado, tea, cattle, chickens, milk and eggs share one sequence. The first new sale starts Book 1 at **00001**. After 99999 the next volume starts at 00001. A form previews the next number. The server assigns it when the sale saves successfully. If another save wins a conflict, refresh and review before resubmitting. Dates, payments, edits and reprints never change the assigned number. Buyer phone and address are optional on crop sales and required for new livestock sales.
+
+Pending livestock sales occupy a page while awaiting approval. Rejection marks a page **Void** and an approved reversal marks it **Cancelled**. These pages cannot issue customer copies and their numbers stay reserved. Register totals exclude pending, void and cancelled sales. For approved sales, payments awaiting confirmation remain in the balance due.
+
+Review the HORTE customer copy and select **Print / Save PDF**. The book shows an invoice until a payment is confirmed. A later collection updates the same page. HORTE logs print requests for numbered pages. A second request for the same confirmed amount is marked **Duplicate copy**, even if you cancelled the first browser print dialog. A new payment allows an updated original. Printing leaves stock and payment amounts unchanged. The original sales screens use the same documents.
 
 Submitting a livestock sale reserves the quantity immediately, including sales on credit. Approval deducts it from stock and clears the reservation. Rejection releases it. The available quantity also excludes pending estate use and losses. The sale form checks the sale date and any later commitments. Loose eggs remain in stock until a full tray is available. Later collections of money and transfers to the director do not deduct stock again.
 
@@ -399,4 +412,4 @@ This version does not implement permanent-staff salary payroll, statutory accoun
 
 The food calculator allows 1 kg of beans per 8 people and 1 kg of posho per 4 people. Each has its own option to round to the nearest whole kilogram. With rounding off, beans count only full groups of 8 and posho keeps the exact quantity. See the [food calculator examples](FOODS_AND_NOTIFICATIONS.md#food-calculator).
 
-Open **Foods → Food calculator** for a single daily beans/posho/salt report, manager-only consolidated approval, linked stock issues, and three-day food-stock warnings. Installation and safeguards: `FOOD_DAILY_REPORT_AND_RESTOCK_UPDATE.md`.
+The clerk receives a reminder for missing daily usage. Managers see reports awaiting approval. Directors see current-week alerts for approved quantities above the estimate. Three-day food-stock warnings use approved stock.

@@ -117,6 +117,9 @@ export function foodReport(state: EstateState, from: string, to: string): FoodRe
     };
   });
   const dailyMap = new Map<string, Record<FoodItem, bigint>>();
+  for (const report of reports.filter(row => row.status === 'approved')) {
+    dailyMap.set(report.date, { beans: 0n, posho: 0n, salt: 0n });
+  }
   for (const entry of entries.filter(entry => entry.kind === 'usage')) {
     const day = dailyMap.get(entry.date) || { beans: 0n, posho: 0n, salt: 0n };
     day[entry.item] += grams(entry.quantityKg); dailyMap.set(entry.date, day);
@@ -185,8 +188,14 @@ export function applyFoodAction(state: EstateState, action: Action, actor: Actor
     if (!FOOD_ITEMS.includes(payload.item as FoodItem)) fail('Choose beans, posho or salt.');
     if (!['opening', 'restock', 'usage'].includes(payload.kind as string)) fail('Choose opening stock, restock or daily usage.');
     const item = payload.item as FoodItem, kind = payload.kind as FoodEntryKind, date = validDate(payload.date);
-    if (kind === 'usage' && (state.foodDailyReports || []).some(report => report.date === date && report.status !== 'cancelled')) {
-      fail('This day has a consolidated food report. Use that report instead of recording the same usage twice.');
+    if (kind === 'usage' || old?.kind === 'usage') {
+      // Allow corrections to existing kitchen book lines without creating or moving issues.
+      if (old?.kind !== 'usage' || kind !== old.kind || old.date !== date || old.item !== item || old.reportId) {
+        fail('Use the consolidated food report for daily usage. Existing individual issues must keep their date and food.');
+      }
+      if (state.foodDailyReports?.some(report => report.date === date && report.status !== 'cancelled')) {
+        fail('This day already has a consolidated food report.');
+      }
     }
     if (date > today) fail('Food entries cannot be dated in the future.');
     if (old) assertPreviousDraftWeek(old.date, date, clockTime, 'This food draft');

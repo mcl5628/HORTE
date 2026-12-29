@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyAction, emptyState } from '../lib/domain';
+import { foodComparison } from '../lib/food-daily-report';
 import { foodBalances, foodReport } from '../lib/food';
 import { farmReport } from '../lib/farm-report';
 import { foodStockAlerts } from '../lib/food-stock';
@@ -32,6 +33,55 @@ const submit=(s:EstateState,input:Record<string,unknown>=INPUT)=>act(s,'foodRepo
 
 // 2 people => 0.5 kg posho, 0 beans, 0.5 salt.
 const two={beans:0,posho:.5,salt:.5};
+
+test('one daily issue excludes other casuals, forbids manual issues and requires eligible attendance', () => {
+  const s=base();
+  s.people.push({...s.people[1],id:'coffee-worker',team:'coffee'});
+  s.attendance.push({...s.attendance[0],id:'coffee-mark',personId:'coffee-worker',team:'coffee'});
+  const manual={date:DAY,item:'beans',kind:'usage',quantityKg:1,source:'Kitchen'};
+  assert.throws(()=>act(s,'food.save',manual),/consolidated/);
+  const restocked=act(s,'food.save',{...manual,kind:'restock'});
+  const entry=restocked.foodEntries!.at(-1)!;
+  assert.throws(()=>act(restocked,'food.save',{...manual,id:entry.id,expectedVersion:entry.version}),/consolidated/);
+  const pending=submit(s,{...INPUT,issuedKg:two,totalPeople:300});
+  assert.equal(pending.foodDailyReports![0].totalPeople,2);
+  s.attendance[0].status='absent';
+  s.morningPluckerReports![0].rows[0].present=false;
+  assert.throws(()=>submit(s,{...INPUT,adjustmentReason:'Additional food for casuals'}),/recorded present/);
+});
+
+test('midnight requires an explanation for late reports without reopening locked attendance', () => {
+  const s=base();
+  s.attendance=[];
+  const now=new Date('2026-12-16T00:00:00+03:00');
+  const lateReason='Forgot to copy the store book.';
+  const payload={...INPUT,issuedKg:{...two,posho:.25}};
+  const late=(reason?:string)=>applyAction(s,{type:'foodReport.submit',payload:{...payload,lateReason:reason}},clerk,now);
+  assert.throws(()=>late(),/Reason for late/);
+  const pending=late(lateReason);
+  const row=pending.foodDailyReports![0];
+  assert.equal(row.unmarkedStaff,1);
+  assert.equal(row.totalPeople,1);
+  assert.equal(row.lateReason,lateReason);
+  assert.deepEqual(pending.attendance,[]);
+  const returned=applyAction(pending,{type:'foodReport.return',payload:{id:row.id,expectedVersion:row.version,reason:'Check source'}},manager,now);
+  const again=applyAction(returned,{type:'foodReport.submit',payload:{...payload,id:row.id,expectedVersion:returned.foodDailyReports![0].version}},clerk,now);
+  assert.equal(again.foodDailyReports![0].lateReason,lateReason);
+});
+
+test('food reminders and weekly comparisons follow submission and approval', () => {
+  const s=base();
+  const missing=(state:EstateState)=>buildAttention(state,clerk,TIME).some(item=>item.id==='food-missing:'+DAY);
+  assert.ok(missing(s));
+  const pending=submit(s,{...INPUT,adjustmentReason:'Recorded extra from the store book.'});
+  assert.ok(!missing(pending));
+  assert.equal(foodComparison(pending,WEEK,DAY).days,0);
+  const report=pending.foodDailyReports![0];
+  const approved=act(pending,'foodReport.approve',{id:report.id,expectedVersion:report.version},manager);
+  assert.equal(foodComparison(approved,WEEK,DAY).rows.find(row=>row.item==='posho')?.difference,.5);
+  assert.ok(buildAttention(approved,director,TIME).some(item=>item.id==='food-excess:'+report.id));
+  assert.ok(!missing(approved));
+});
 
 test('farm report counts each daily food review once within its date range', () => {
   const first = submit(base(), {...INPUT, issuedKg:two});
@@ -192,6 +242,7 @@ test('an explained zero issue preserves the report without posting stock',()=>{
   const next=act(s,'foodReport.approve',{id:row.id,expectedVersion:row.version},manager);
   assert.deepEqual(next.foodDailyReports![0].issuedEntryIds,[]);
   assert.deepEqual(next.foodEntries,s.foodEntries);
+  assert.equal(foodReport(next,DAY,DAY).daily[0].totalKg,0);
 });
 
 test('seven-day stock shortfall stays exact to the gram',()=>{

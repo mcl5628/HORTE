@@ -490,6 +490,7 @@ test('withdrawals and livestock mobile receipts cannot reuse a transaction ID in
   s=act(s,'livestock.record',{kind:'opening',product:'milk',quantity:2,date:weekStart});
   s=act(s,'livestock.review',{id:s.livestockEntries![0].id,decision:'approve'},manager);
   const sale=(state:EstateState)=>act(state,'livestock.record',{kind:'sale',buyer:'Buyer',product:'milk',
+    buyerPhone:'0700000001',buyerAddress:'Market Road, Fort Portal',
     quantity:1,amount:1000,method:'mobile',reference:'wdr1234',managerEmail:manager.email,date:weekStart});
   assert.throws(()=>sale(withdraw(s,1000,'WDR-1234')), /unique/);
   assert.throws(()=>withdraw(sale(s),1000,'WDR-1234'), /already/);

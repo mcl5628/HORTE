@@ -196,7 +196,8 @@ test('livestock recovery, rejected receipt and director reversal persist across 
   const opening = await write(clerk,'livestock.record',{date,kind:'opening',product:'milk',quantity:10});
   await write(manager,'livestock.review',{id:opening,decision:'approve'});
   const payment = {date,method:'cash',managerEmail:manager.email};
-  const saleId = await write(clerk,'livestock.record',{...payment,kind:'sale',product:'milk',quantity:3,buyer:'Shop',amount:4000,reference:'RC1'});
+  const saleId = await write(clerk,'livestock.record',{...payment,kind:'sale',product:'milk',quantity:3,buyer:'Shop',
+    buyerPhone:'0700000001',buyerAddress:'Market Road, Fort Portal',amount:4000,reference:'RC1'});
   await write(manager,'livestock.review',{id:saleId,decision:'approve'});
   const id = await write(clerk,'livestock.record',{...payment,kind:'payment',amount:2000,saleId,reference:'RC2'});
   assert.equal(custodyIssues((await read(owner)).body.state).funds.length,0);
@@ -210,6 +211,9 @@ test('livestock recovery, rejected receipt and director reversal persist across 
   closeDatabase(db.directory);
   const state = (await read(owner)).body.state;
   const totals = livestockSummary(state.livestockEntries);
+  const storedSale = state.livestockEntries!.find(e=>e.id===saleId)!;
+  assert.equal(storedSale.buyerPhone,'0700000001');
+  assert.equal(storedSale.buyerAddress,'Market Road, Fort Portal');
   assert.deepEqual([totals.stock.milk,totals.held,totals.handedOver,totals.sold,totals.due],[10,0,0,0,0]);
   assert.equal(state.livestockEntries!.find(e=>e.id===id)?.status,'rejected');
   assert.equal(state.livestockEntries!.find(e=>e.id===reverse)?.saleId,saleId);
@@ -229,13 +233,25 @@ test('manager prices survive reopening and apply to clerk sales without trusting
   const reopened = (await read(owner)).body;
   const prices = reopened.state.livestockPrices!;
   assert.equal(prices[0].unitPrice, 2300);
-  const payload = { date, kind: 'sale', product: 'milk', quantity: 2.5, buyer: 'Shop', priceId: prices[0].id };
+  const payload = { date, kind: 'sale', product: 'milk', quantity: 2.5, buyer: 'Shop', priceId: prices[0].id,
+    buyerPhone:'0700000001',buyerAddress:'Market Road, Fort Portal' };
   assert.equal((await save(clerk, { type: 'livestock.record', payload: { ...payload, unitPrice: 2000 } }, reopened.revision)).status, 400);
   const result = await save(clerk, { type: 'livestock.record', payload }, reopened.revision);
   assert.equal(result.status, 200);
   const sale = result.body.state.livestockEntries!.find(e => e.kind === 'sale')!;
   assert.equal(sale.priceId, prices[0].id);
   assert.equal(sale.total, 5750);
+  assert.equal(sale.receiptSerial,1);
+  const revision = result.body.revision;
+  const action = {type:'livestock.record',payload:{...payload,quantity:1,receiptSerial:1}};
+  const operationId = crypto.randomUUID();
+  assert.equal((await save(clerk,action,revision,operationId)).status,200);
+  assert.equal((await save(clerk,action,revision,operationId)).body.replayed,true);
+  assert.equal((await save(clerk,action,revision)).status,409);
+  assert.equal((await save(clerk,action,revision+1)).status,200);
+  closeDatabase(db.directory);
+  const persisted = (await read(owner)).body.state.livestockEntries!.filter(e=>e.kind==='sale');
+  assert.deepEqual(persisted.map(s=>s.receiptSerial).sort(),[1,2,3]);
 });
 test('one laying batch retains separate daily collection intervals across a restart', async t => {
   const db = await fixture(t);
@@ -1286,17 +1302,24 @@ test('concurrent food usage approvals cannot spend the same approved stock twice
   assert.equal(stocked.status,200);
   const approvedStock = await save(manager,foodApprove(stocked.body.state.foodEntries![0]),db.revision());
   assert.equal(approvedStock.status,200);
-  for(const [quantityKg,source] of [[7,'Kitchen issue A'],[6,'Kitchen issue B']] as const) {
-    const created = await save(clerk,{type:'food.save',payload:foodPayload({kind:'usage',date:'2020-01-07',quantityKg,source,supplier:undefined,totalCost:undefined,recipient:'Test kitchen'})},db.revision());
+  const manual = await save(clerk,{type:'food.save',payload:foodPayload({kind:'usage'})},db.revision());
+  assert.equal(manual.status,400);
+  for(const [date,beans] of [['2020-01-07',7],['2020-01-08',6]] as const) {
+    db.seed('attendance',date,{id:date,personId:'manager-person',date,team:'tea_casuals',status:'present',source:'Staff book'});
+    const payload = {date,source:'Kitchen '+date,issuedKg:{beans,posho:0,salt:0},
+      adjustmentReason:'Actual amounts from the store book',lateReason:'Late entry from the kitchen register'};
+    const created = await save(clerk,{type:'foodReport.submit',payload},db.revision());
     assert.equal(created.status,200,created.body.error);
+    assert.equal((await save(clerk,{type:'foodReport.submit',payload},db.revision())).status,400);
   }
-  const before = await read(manager), drafts = before.body.state.foodEntries!.filter(entry=>entry.status==='pending');
+  const before = await read(manager), drafts = before.body.state.foodDailyReports!;
+  const approve = (entry: typeof drafts[number]) => ({type:'foodReport.approve',payload:{id:entry.id,expectedVersion:entry.version}});
   db.synchronizeNextReplayLookups();
-  const results = await Promise.all(drafts.map(entry=>save(manager,foodApprove(entry),before.body.revision)));
+  const results = await Promise.all(drafts.map(entry=>save(manager,approve(entry),before.body.revision)));
   assert.deepEqual(results.map(result=>result.status).sort(),[200,409]);
   const current = await read(manager);
-  const remaining = current.body.state.foodEntries!.find(entry=>entry.status==='pending')!;
-  const overdraw = await save(manager,foodApprove(remaining),current.body.revision);
+  const remaining = current.body.state.foodDailyReports!.find(entry=>entry.status==='pending')!;
+  const overdraw = await save(manager,approve(remaining),current.body.revision);
   assert.notEqual(overdraw.status,200);
   const stock = foodBalances((await read(manager)).body.state)[0].balanceKg;
   assert.ok(stock===3||stock===4);
@@ -1570,7 +1593,7 @@ test('authenticated consolidated daily food report is manager-approved as one st
   for (const item of ['beans','posho','salt'] as const) {
     db.seed('foodEntries',`first-${item}`,{id:`first-${item}`,item,kind:'opening',date:week,quantityKg:10,source:`OPEN-${item}`,status:'approved',version:'v1',recordedAt:new Date().toISOString(),recordedBy:clerk.id,recordedByName:clerk.name,approvedAt:new Date().toISOString(),approvedBy:manager.id,approvedByName:manager.name});
   }
-  const payload = {date,source:'DAILY-MEAL-BOOK-1',issuedKg:{beans:.2,posho:.25,salt:.5},adjustmentReason:'Kitchen issued a partial kg of beans.'};
+  const payload = {date,lateReason:'Copied the Monday register later.',source:'DAILY-MEAL-BOOK-1',issuedKg:{beans:.2,posho:.25,salt:.5},adjustmentReason:'Kitchen issued a partial kg of beans.'};
   const sunday = await save(clerk,{type:'foodReport.submit',payload:{...payload,date:'2020-01-05'}},db.revision());
   assert.equal(sunday.status,400);
   assert.match(sunday.body.error ?? '',/Sunday/);
@@ -1735,6 +1758,7 @@ test('authenticated farm reports use session scope and never write records, appr
   const today=(await read(owner)).body.actor.today!;
   const url='https://horte.test/api/reports?period=custom&from='+today+'&to='+today+'&role=director&team=coffee';
   db.seed('expenses','ex',{id:'ex',date:today,crop:'tea',category:'fuel',amount:456123,paid:0,reference:'Private voucher',approvedAt:today});
+  db.seed('livestockEntries','milk',{id:'milk',date:today,kind:'production',product:'milk',quantity:5.75,session:'morning',status:'approved',note:'Private milk note'});
   const before=[db.revision(),db.rowCount('audit_log'),db.rowCount('estate_records')];
   assert.equal((await fetchReport(new Request(url))).status,401);
   for(const who of [owner,manager,clerk,supervisor]){
@@ -1744,7 +1768,8 @@ test('authenticated farm reports use session scope and never write records, appr
     const {report,revision}=await r.json();
     assert.equal(revision,before[0]);
     assert.equal(report.from,today);
-    assert.doesNotMatch(JSON.stringify(report),/Private voucher|Cash Custodian|horte\.test/);
+    assert.doesNotMatch(JSON.stringify(report),/Private voucher|Private milk note|Cash Custodian|horte\.test/);
+    assert.equal(report.livestock.morning,5.75);
       assert.equal(report.scope,'estate');assert.equal(report.expenses.approvedAmount,456123);
   }
   const invalid=new Request('https://horte.test/api/reports?period=custom&from=2026-02-30&to=2026-02-01',{headers:request(clerk).headers});

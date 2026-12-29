@@ -1,4 +1,6 @@
 import { farmReport, reportPeriod } from '../lib/farm-report';
+import { livestockCsv } from '../lib/livestock-report';
+import type { LivestockEntry } from '../lib/livestock';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildAnalytics, analyticsRange, previousAnalyticsRange } from '../lib/analytics';
@@ -234,13 +236,57 @@ test('stock in a date range keeps prior balances, separates units and counts sha
   assert.equal(r.food[0].closing,15);
   assert.equal(r.tea.variancePercent,null);
 });
+test('livestock report separates period movements, reserved stock, collections and closing balances',()=>{
+  const s=emptyState();
+  const entry = (id:string, kind:LivestockEntry['kind'], data:Partial<LivestockEntry>):LivestockEntry =>
+    ({id,kind,product:'eggs',date:TUE,status:'approved',note:'Private register',recordedBy:'c',recordedAt:TUE,
+      recordedName:'Clerk',reviewedBy:'m',reviewedName:'Manager',...data});
+  s.livestockEntries=[
+    entry('opening','opening',{quantity:29,date:MON}),
+    entry('first','production',{quantity:15}),entry('second','production',{quantity:16}),
+    entry('sale','sale',{quantity:30,total:12000,amount:5000,buyer:'Private buyer'}),
+    entry('reserve','sale',{quantity:30,total:12000,status:'pending'}),
+    entry('payment','payment',{saleId:'sale',amount:7000,date:WED}),
+    entry('hand','handover',{amount:3000,holderId:'m',product:undefined}),
+    entry('cow','register',{date:MON,product:'cattle',quantity:1,profile:{code:'1',name:'Cow',species:'cattle',
+      stage:'milking',sex:'Female',breed:'',born:'',age:'',source:'opening',count:1}}),
+    entry('am','production',{product:'milk',quantity:5.12,session:'morning'}),
+    entry('pm','production',{product:'milk',quantity:1.201,session:'evening'}),
+    entry('loss','loss',{product:'milk',quantity:.121}),
+    entry('reject','production',{product:'milk',quantity:90,status:'rejected'}),
+  ];
+  const before=structuredClone(s);
+  const report=farmReport(s,manager,TUE,TUE,NOW);
+  assert.equal(report.scope,'estate');
+  const l=report.livestock;
+  assert.equal(report.pending.livestock,1);
+  assert.deepEqual(l.rows.find(row=>row.product==='eggs'),{product:'eggs',opening:29,added:0,produced:31,
+    sold:30,used:0,lost:0,closing:30,reserved:30,available:0,value:12000,received:5000,outstanding:7000});
+  assert.deepEqual([l.milking,l.morning,l.evening,l.milk,l.rows.find(row=>row.product==='milk')?.closing],[1,5.12,1.201,6.321,6.2]);
+  assert.deepEqual([l.sales,l.received,l.collected,l.handedOver,l.held,l.due],[12000,5000,5000,3000,2000,7000]);
+  const later=farmReport(s,manager,WED,WED,NOW);
+  assert.equal(later.scope,'estate');
+  assert.deepEqual([later.livestock.sales,later.livestock.collected,later.livestock.held,later.livestock.due],[0,7000,9000,0]);
+  const csv=livestockCsv(s,TUE,TUE);
+  assert.match(JSON.stringify(csv),/1 tray \+ 1 loose/);
+  assert.doesNotMatch(JSON.stringify([csv,l]),/Private buyer|Private register/);
+  assert.deepEqual(s,before);
+  s.livestockEntries.push(entry('void','reversal',{date:WED,saleId:'sale',refundTotal:12000,directorRefund:3000,holderId:'m'}));
+  const corrected=farmReport(s,manager,TUE,WED,NOW);
+  assert.equal(corrected.scope,'estate');
+  assert.equal(corrected.livestock.sales,0);
+  assert.equal(corrected.livestock.held,0);
+  assert.equal(corrected.livestock.rows.find(row=>row.product==='eggs')?.closing,60);
+  assert.deepEqual(farmReport(s,manager,TUE,TUE,NOW),report,'later reversal leaves the earlier cutoff unchanged');
+});
+
 test('team report excludes individual workers and all financial, store and other team sections',()=>{
   const s=stock();
   const actor={...manager,team:'coffee' as const,roles:['supervisor' as const]};
   const r=farmReport(s,actor,MON,WED,NOW);
   assert.equal(r.scope,'team');assert.equal(r.team,'coffee');assert.equal(r.present,1);assert.equal(r.absent,1);
   assert.equal(r.daily[2].pending,true);
-  for(const key of ['payroll','expenses','sales','inputs','food','people','workforce','tea','hass'])assert.ok(!(key in r));
+  for(const key of ['payroll','expenses','sales','inputs','food','people','workforce','tea','hass','livestock'])assert.ok(!(key in r));
   const tea=farmReport(s,{...actor,team:'tea_pluckers'},MON,WED,NOW);
   assert.equal(tea.scope,'team');assert.equal(tea.kg,10);
   assert.equal(tea.daily[1].kg,null);

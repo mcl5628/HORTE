@@ -71,6 +71,10 @@ export interface LivestockEntry {
   session?: Session;
   quantity?: number;
   buyer?: string;
+  receiptSerial?: number;
+  /** Older sales predate the collection of buyer contact details. */
+  buyerPhone?: string;
+  buyerAddress?: string;
   unitPrice?: number;
   priceUnit?: 'tray';
   priceId?: string;

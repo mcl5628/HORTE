@@ -1,10 +1,10 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Plus } from 'lucide-react';
 import { saleReference } from '@/lib/sales-receipt';
 import { reversalFor } from '@/lib/livestock-ledger';
-import { ageWarning, animalLabel, animalRegister, birdStages, cattleStages, eggIntervals, fixedSex, productive, sessionNames, stages, unassigned,
+import { ageWarning, animalAge, animalAgeLabel, animalLabel, animalRegister, birdStages, cattleStages, eggIntervals, fixedSex, productive, sessionNames, stages, unassigned,
   type Animal, type Species, type Stage, type Session, type EggInterval } from '@/lib/animals';
 import { approvedValue, dayTotal, sessionIndex } from '@/lib/animal-production';
 import { movements, type LivestockEntry } from '@/lib/livestock';
@@ -22,18 +22,20 @@ const sourceNames: Record<string,string> = { existing: 'Already counted in stock
 
 export function AnimalDetails({ entry: e }: { entry: LivestockEntry }) {
   const p = e.profile;
+  const age = p?.born && animalAge(p.born, e.date);
   return <>
     {e.animalLabel && <div><strong>{e.animalLabel}</strong> {e.session && ' · ' + sessionNames[e.session]}</div>}
     {p && <div><strong>{animalLabel(p)}</strong> · {p.count} · {p.sex} · {stages[p.stage]}
-      <small>{[sourceNames[p.source], p.breed, p.born && prettyDate(p.born), p.age].filter(Boolean).join(' · ')}</small></div>}
+      <small className="block">{[sourceNames[p.source], p.breed, age && (p.species === 'cattle' ? 'Born ' : 'Hatched ') + prettyDate(p.born),
+        age ? 'Age on entry date: ' + age : p.age && 'Estimated age: ' + p.age].filter(Boolean).join(' · ')}</small></div>}
     {!p && e.stage && <div>New category · {stages[e.stage]}</div>}
   </>;
 }
 
-function AnimalForm({ edit, close, props }: { edit: Edit; close: () => void; props: Props }) {
+function AnimalForm({ edit, close, props, registerToday }: { edit: Edit; close: () => void; props: Props; registerToday?: string }) {
   const { kind, animal, species, session } = edit;
   const { actor, dispatch, busy, state } = props;
-  const today = actor.today || todayKampala();
+  const today = registerToday || actor.today || todayKampala();
   const cattle = species === 'cattle', register = kind === 'register', change = kind === 'change';
   const items = Object.entries(cattle ? cattleStages : birdStages);
   const [stage, setStage] = useState<Stage | ''>('');
@@ -41,6 +43,10 @@ function AnimalForm({ edit, close, props }: { edit: Edit; close: () => void; pro
   const [value, setValue] = useState('');
   const [date, setDate] = useState(edit.date || today);
   const existing = unassigned(state.livestockEntries || [],species,date);
+  const [source, setSource] = useState(existing > 0 ? 'existing' : '');
+  const [born, setBorn] = useState('');
+  const farmBirth = source === 'birth';
+  const ageToday = born && born <= date && animalAge(born, today);
   const split = change && !cattle && Number(qty) < animal!.count;
   const exempt = kind === 'production' && animal?.count === 0;
   const warning = change && stage && animal && ageWarning(animal.stage,stage);
@@ -63,7 +69,7 @@ function AnimalForm({ edit, close, props }: { edit: Edit; close: () => void; pro
         <Field label={register ? 'Registration date' : 'Date'}><Input type="date" name="date" required value={date} readOnly={!!edit.date}
           min={animal?.date} max={today} onChange={e => setDate(e.target.value)}/></Field>
         {register && <>
-          <Field label="Source"><Select required name="source" defaultValue={existing > 0 ? 'existing' : ''}>
+          <Field label="Source"><Select required name="source" value={source === 'existing' && existing <= 0 ? '' : source} onChange={e => setSource(e.target.value)}>
             <option value="">Choose source</option>
             {Object.entries(sourceNames).filter(([k]) => k !== 'split' && (k !== 'existing' || existing > 0))
               .map(([k,v]) => <option key={k} value={k}>{v}</option>)}
@@ -84,8 +90,14 @@ function AnimalForm({ edit, close, props }: { edit: Edit; close: () => void; pro
         </>}
         {register && <>
           <Field label="Breed"><Input name="breed" maxLength={100}/></Field>
-          <Field label={cattle ? 'Date of birth' : 'Hatch date'}><Input type="date" name="born" max={date}/></Field>
-          <Field label="Estimated age if date unknown"><Input name="age" maxLength={100} placeholder="e.g. 6 months"/></Field>
+          <Field label={(cattle ? 'Date of birth' : 'Hatch date') + (farmBirth ? ' *' : '')}
+            hint={farmBirth && !cattle ? 'Use one hatch date per batch.' : undefined}>
+            <Input type="date" name="born" min="1900-01-01" max={date || today} required={farmBirth}
+              value={born} onChange={e => setBorn(e.target.value)}/>
+          </Field>
+          {born || farmBirth ? <div className="field" aria-live="polite"><span>Age today</span>
+            <strong>{ageToday || (born ? 'Check the dates' : cattle ? 'Enter the birth date' : 'Enter the hatch date')}</strong>
+          </div> : <Field label="Estimated age if date unknown"><Input name="age" maxLength={100} placeholder="e.g. 6 months"/></Field>}
         </>}
         {warning && <Help>{warning}</Help>}
         {exempt && <Help>Evening milking was not applicable after departure. Explain why. The morning yield will be the daily total after manager approval.</Help>}
@@ -103,6 +115,18 @@ function AnimalForm({ edit, close, props }: { edit: Edit; close: () => void; pro
 }
 
 export function AnimalRegister({ props, species, analyse, invoice }: { props: Props; species: Species; analyse: (id: string) => void; invoice: (id: string) => void }) {
+  const [today, setToday] = useState(todayKampala);
+  useEffect(() => {
+    const update = () => setToday(todayKampala());
+    const timer = window.setInterval(update, 30000);
+    window.addEventListener('focus', update);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', update);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, []);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [selected, setSelected] = useState('');
   const [query,setQuery] = useState('');
@@ -127,9 +151,10 @@ export function AnimalRegister({ props, species, analyse, invoice }: { props: Pr
         {clerk && <Button onClick={() => setEdit({ kind:'register', species })}><Plus size={16}/>{cattle ? 'Register cattle' : 'Register poultry batch'}</Button>}
       </div>
       {!matches.length ? <Empty title="No matching profiles" description="New registrations appear here after manager approval."/> :
-        <div className="table-wrap"><table className="data-table"><thead><tr><th>{cattle ? 'Ear tag & name' : 'Batch'}</th><th>Sex</th><th>Category</th>
+        <div className="table-wrap"><table className="data-table"><thead><tr><th>{cattle ? 'Ear tag & name' : 'Batch'}</th><th>Age</th><th>Sex</th><th>Category</th>
           <th>{cattle ? 'Status' : 'Birds'}</th><th>History</th></tr></thead><tbody>
-          {matches.map(a => <tr key={a.id}><td><strong>{animalLabel(a)}</strong><small>{a.breed}</small></td><td>{a.sex}</td>
+          {matches.map(a => <tr key={a.id}><td><strong>{animalLabel(a)}</strong><small>{a.breed}</small></td>
+            <td>{animalAgeLabel(a,today)}{a.closedOn && <small>At exit · {prettyDate(a.closedOn)}</small>}</td><td>{a.sex}</td>
             <td><Badge tone={a.count && productive(a.stage) ? 'green' : 'neutral'}>{stages[a.stage]}</Badge></td>
             <td>{a.count ? cattle ? 'Active' : number(a.count) : 'Closed'}</td>
             <td><Button variant="secondary" onClick={() => setSelected(a.id)}>View profile</Button></td></tr>)}
@@ -137,7 +162,10 @@ export function AnimalRegister({ props, species, analyse, invoice }: { props: Pr
     </Panel>
     {profile && <Modal open onClose={() => setSelected('')} title={animalLabel(profile)} description={[profile.sex, stages[profile.stage],profile.breed].filter(Boolean).join(' · ')} wide>
       <div className="stack">
-        <div><strong>{profile.born ? 'Born ' + prettyDate(profile.born) : profile.age || 'Age unknown'}</strong>
+        <div><strong>{profile.closedOn ? 'Age at exit' : 'Age today'} · {animalAgeLabel(profile,today)}</strong>
+          {profile.born && <p>{cattle ? 'Born' : 'Hatched'} {prettyDate(profile.born)}</p>}
+          <p>{sourceNames[profile.source]} · Registered {prettyDate(profile.date)}</p>
+          {profile.closedOn && <p>Closed {prettyDate(profile.closedOn)}</p>}
           <p>{profile.description}</p></div>
         <div className="heading-actions">
           <Button onClick={() => analyse(profile.id)}>Production curve</Button>
@@ -156,7 +184,7 @@ export function AnimalRegister({ props, species, analyse, invoice }: { props: Pr
             <p>{e.note}</p></div>)}
       </div>
     </Modal>}
-    {edit && <AnimalForm edit={edit} props={props} close={() => setEdit(null)}/>}
+    {edit && <AnimalForm edit={edit} props={props} registerToday={today} close={() => setEdit(null)}/>}
   </>;
 }
 

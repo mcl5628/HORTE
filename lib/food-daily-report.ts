@@ -39,12 +39,23 @@ function issueQuantities(input: unknown): Record<FoodItem, number> {
   if (Object.keys(values).some(key => !FOOD_ITEMS.includes(key as FoodItem))) fail('The daily report can only contain beans, posho and salt.');
   return { beans: issuedQuantity(values.beans, 'beans'), posho: issuedQuantity(values.posho, 'posho'), salt: issuedQuantity(values.salt, 'salt') };
 }
-function hasOtherIssue(state: EstateState, date: string, excludeReportId?: string): boolean {
+export function hasOtherIssue(state: EstateState, date: string, excludeReportId?: string): boolean {
   return (state.foodEntries || []).some(entry => entry.date === date && entry.kind === 'usage' && entry.status !== 'cancelled' && (!excludeReportId || entry.reportId !== excludeReportId));
 }
 function adjusted(issued: Record<FoodItem, number>, recommended: Record<FoodItem, number>): boolean {
   return FOOD_ITEMS.some(item => Math.round(issued[item] * 1000) !== Math.round(recommended[item] * 1000));
 }
+/** Compare the approved kitchen book amounts to the estimates frozen at submission. */
+export function foodComparison(state: EstateState, from: string, to: string) {
+  const approved = (state.foodDailyReports || []).filter(row => row.status === 'approved' && row.date >= from && row.date <= to);
+  const rows = FOOD_ITEMS.map(item => {
+    const expected = approved.reduce((sum, row) => sum + Math.round(row.recommendedKg[item] * 1000), 0);
+    const actual = approved.reduce((sum, row) => sum + Math.round(row.issuedKg[item] * 1000), 0);
+    return { item, expected: expected / 1000, actual: actual / 1000, difference: (actual - expected) / 1000 };
+  });
+  return { days: approved.length, rows };
+}
+
 export function canApproveFoodDailyReport(actor: Actor, report: FoodDailyReport): boolean {
   return actor.roles.includes('manager') && !actor.roles.includes('director') && report.status === 'pending' && report.recordedBy !== actor.id;
 }
@@ -77,13 +88,20 @@ export function applyFoodDailyReportAction(state: EstateState, action: Action, a
     if (payload.roundBeans !== undefined && typeof payload.roundBeans !== 'boolean') fail('Select a valid bean rounding option.');
     const estimate = calculateDailyFood(state, date, {posho: payload.roundPosho === true, beans: payload.roundBeans === true});
     if (!estimate.canPrefill) fail('Complete the pluckers’ morning attendance report before submitting the daily food report.');
-    if (estimate.staffNotMarked) fail(`Mark attendance for the remaining ${estimate.staffNotMarked} staff member(s) before submitting the food report.`);
+    if (date === today && estimate.staffNotMarked) fail(`Mark attendance for the remaining ${estimate.staffNotMarked} staff member(s) before submitting the food report.`);
+    // A returned report keeps its original submission history even if corrected later.
+    const lateReason = existing ? existing.lateReason : date < today
+      ? required(payload.lateReason, 'Reason for late submission', 12, 800) : undefined;
     const issuedKg = issueQuantities(payload.issuedKg);
+    if (!estimate.totalPeople && FOOD_ITEMS.some(item => issuedKg[item] > 0)) {
+      fail('Food may only be issued for staff or tea pluckers recorded present.');
+    }
     const adjustmentReason = adjusted(issuedKg, estimate.quantities) ? required(payload.adjustmentReason, 'Explanation for changed food quantities', 12, 800) : optional(payload.adjustmentReason, 'Adjustment explanation', 800);
     const source = required(payload.source, 'Store issue or source-book reference', 3, 250);
     const report: FoodDailyReport = {
       id: existing?.id || `food_report_${newId()}`, date, weekStart: mondayOf(date), status: 'pending',
       staffPresent: estimate.staffPresent, pluckersPresent: estimate.pluckersPresent, totalPeople: estimate.totalPeople,
+      lateReason, unmarkedStaff: estimate.staffNotMarked || undefined,
       roundPosho: estimate.roundPosho, roundBeans: estimate.roundBeans,
       recommendedKg: { ...estimate.quantities }, issuedKg, source, notes: optional(payload.notes, 'Report notes'), adjustmentReason,
       morningReportId: morningPluckerReport(state, date)?.id,

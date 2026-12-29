@@ -4,9 +4,9 @@ import type { Actor, EstateState, Team } from './types';
 import { ATTENDANCE_CUTOFF, casualClock, currentPerson, isDailyTeam, recruitmentOpen } from './casual-register';
 import { addDays, mondayOf, money, prettyDate, weekDates } from './format';
 import { payrollSupplement, transferRoom, canApproveExpense, canRecordWorkerPayment, deliveryFieldKg, paymentRegister, requisitionsForWeek, requisitionWindow, requisitionExpired, payrollEndDate, availableRequisitionExpenses } from './domain';
-import { canApproveFood, canRecordFood } from './food';
+import { canApproveFood, canRecordFood, FOOD_ITEMS, FOOD_LABELS } from './food';
 import { foodStockAlerts } from './food-stock';
-import { canApproveFoodDailyReport } from './food-daily-report';
+import { canApproveFoodDailyReport, hasOtherIssue } from './food-daily-report';
 import { coffeeCanRecord, coffeeCanApprove } from './coffee';
 import { hassCanRecord, hassCanApprove } from './hass';
 import { canReview, custodyIssues } from './livestock';
@@ -130,6 +130,15 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
     }
   }
   if (actor.roles.includes('director')) {
+    for (const report of state.foodDailyReports || []) {
+      if (report.status !== 'approved' || !belongsToWeek(report.date)) continue;
+      const excess = FOOD_ITEMS.filter(item => report.issuedKg[item] > report.recommendedKg[item]);
+      if (!excess.length) continue;
+      const details = excess.map(item => FOOD_LABELS[item] + ' +' + Number((report.issuedKg[item] - report.recommendedKg[item]).toFixed(3)) + ' kg');
+      mobile.push({ id: 'food-excess:' + report.id, title: 'Food above estimate · ' + prettyDate(report.date),
+        detail: details.join(', ') + '. ' + (report.adjustmentReason || ''), view: 'foods', actionLabel: 'View food report',
+        count: 1, severity: 'warning', expiresAt: nextWeekAt, target: { recordId: report.id, date: report.date } });
+    }
     // Read-only notification, never expose a request before manager release.
     const directorRequests: AttentionItem[] = state.weeks
       .flatMap(w => requisitionsForWeek(w).filter(r => !!r.directorSubmittedAt && !r.returnedAt && !r.cancelledAt &&
@@ -184,7 +193,8 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
     }
     if (!closure(state, today) && !currentWeek?.final) {
       const missingStaff = state.people.filter(p => p.kind === 'staff' && p.active && !state.attendance.some(a => a.personId === p.id && a.date === today));
-      add({ id: `staff-attendance:${today}`, title: 'Staff attendance needs recording', detail: `${plural(missingStaff.length, 'staff member')} has no attendance entry for ${prettyDate(today)}. No submission time has been set for staff attendance.`, view: 'register', actionLabel: 'Record staff attendance', ...records(missingStaff), severity: 'info', target: { weekStart: week, date: today, registerSection: 'staff' } });
+      const midnight = instant(addDays(today,1), '00:00');
+      add({ id: `staff-attendance:${today}`, title: 'Staff attendance needs recording', detail: `Mark ${plural(missingStaff.length, 'staff member')} for ${prettyDate(today)} before attendance locks at midnight Uganda time.`, view: 'register', actionLabel: 'Record staff attendance', ...records(missingStaff), severity: 'info', dueAt: midnight, expiresAt: midnight, target: { weekStart: week, date: today, registerSection: 'staff' } });
     }
     if (state.weeklyPluckerStart && !currentWeek?.final) {
       for (const date of weekDates(week).filter(date => date <= today && date <= end && !closure(state, date))) {
@@ -200,8 +210,16 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
     }).sort((a, b) => a.date.localeCompare(b.date));
     if (pendingDeliveries.length) add({ id: 'factory-receipts', title: `${plural(pendingDeliveries.length, 'delivery', 'deliveries')} awaiting factory figures`, detail: `Record the returned receipt against its original delivery date. The oldest unmatched delivery is ${prettyDate(pendingDeliveries[0].date)}.`, view: 'tea', actionLabel: 'Open tea deliveries', ...records(pendingDeliveries), severity: 'warning', target: { weekStart: mondayOf(pendingDeliveries[0].date), date: pendingDeliveries[0].date } });
     if (canRecordFood(actor)) {
+      if (!closure(state, today) && !hasOtherIssue(state, today)
+        && !state.foodDailyReports?.some(row => row.date === today && row.status !== 'cancelled')) {
+        const midnight = instant(addDays(today, 1), '00:00');
+        add({ id: 'food-missing:' + today, title: 'Today’s food usage is missing',
+          detail: 'Submit one daily report for permanent staff and tea pluckers. A late submission requires an explanation.',
+          view: 'foods', actionLabel: 'Record daily usage', count: 1, severity: 'info', dueAt: midnight, expiresAt: midnight,
+          target: { date: today, recordId: 'daily-food-' + today } });
+      }
       const returnedReports = (state.foodDailyReports || []).filter(report => report.status === 'returned' && belongsToWeek(report.date));
-      add({ id: 'food-report-returned', title: `${plural(returnedReports.length, 'daily food report')} returned for correction`, detail: 'Open the original report, read the manager’s reason, and resubmit corrected quantities or source details.', view: 'foods', actionLabel: 'Open food calculator', target: { date: returnedReports[0]?.date }, ...records(returnedReports), severity: 'warning' });
+      add({ id: 'food-report-returned', title: `${plural(returnedReports.length, 'daily food report')} returned for correction`, detail: 'Open the original report, read the manager’s reason, and resubmit corrected quantities or source details.', view: 'foods', actionLabel: 'Open food calculator', target: { date: returnedReports[0]?.date, recordId: returnedReports[0]?.id }, ...records(returnedReports), severity: 'warning' });
     }
     if (canRecordFood(actor)) {
       const returned = (state.foodEntries || []).filter(entry => entry.status === 'returned' && belongsToWeek(entry.date));

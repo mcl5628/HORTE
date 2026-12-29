@@ -17,6 +17,14 @@ function act(state: EstateState, type: string, payload: Record<string, unknown>,
 function save(state: EstateState, data: Partial<FoodEntry> & Record<string, unknown> = {}, actor = clerk) {
   return act(state, 'food.save', { item: 'beans', kind: 'restock', date: '2026-12-07', quantityKg: 50, source: 'Store book 1 / page 4', supplier: 'Supplier A', ...data }, actor);
 }
+// Earlier versions saved individual issues. Keep testing approval and correction of these drafts.
+function legacyIssue(state: EstateState, data: Partial<FoodEntry>) {
+  const next = structuredClone(state);
+  const id = 'legacy-' + next.foodEntries!.length;
+  next.foodEntries!.push({ id, version:id, recordedAt:NOW.toISOString(), recordedBy:clerk.id, recordedByName:clerk.name,
+    kind:'usage', item:'beans', date:'2026-12-07', quantityKg:1, source:'Kitchen book', status:'pending', ...data });
+  return next;
+}
 function last(state: EstateState) { return state.foodEntries![state.foodEntries!.length - 1]; }
 function approve(state: EstateState, id = last(state).id, actor = manager) {
   const entry = state.foodEntries!.find(row => row.id === id)!;
@@ -36,16 +44,16 @@ test('food: duplicate receipts and kitchen issues fail on save and approval', ()
   assert.doesNotThrow(()=>save(received,{...receipt,item:'salt'}));
   assert.doesNotThrow(()=>save(received,{...receipt,source:'Mill invoice 11'}));
   const lunch = {kind:'usage' as const,quantityKg:1,source:'Kitchen 13',meal:'Lunch',recipient:'Kitchen'};
-  const issued = approved(received,lunch);
-  assert.throws(()=>save(issued,lunch), /Duplicate/);
-  assert.doesNotThrow(()=>save(issued,{...lunch,meal:'Supper'}));
-  const old = save(issued,{...lunch,source:'Another page'});
+  const issued = approve(legacyIssue(received,lunch));
+  assert.throws(()=>save(issued,lunch), /consolidated/);
+  assert.throws(()=>save(issued,{...lunch,meal:'Supper'}), /consolidated/);
+  const old = legacyIssue(issued,{...lunch,source:'Another page'});
   last(old).source=lunch.source;
   assert.throws(()=>approve(old), /Duplicate/);
   assert.equal(balance(old).balanceKg,1);
   const cancelled=act(pending,'food.cancel',{id:last(pending).id,expectedVersion:last(pending).version,reason:'Wrong receipt'},clerk);
   assert.doesNotThrow(()=>save(cancelled,receipt));
-  assert.throws(()=>save(issued,{...lunch,date:'2026-12-06'}), /Sunday/);
+  assert.throws(()=>approve(legacyIssue(issued,{...lunch,date:'2026-12-06'})), /Sunday/);
 });
 
 test('food: approved movements alone determine balances; pending records remain visible separately', () => {
@@ -54,7 +62,7 @@ test('food: approved movements alone determine balances; pending records remain 
   assert.equal(balance(state).pendingInKg, 20);
   state = approve(state);
   state = save(state, { kind: 'restock', date: '2026-12-08', quantityKg: 10 });
-  state = save(state, { kind: 'usage', date: '2026-12-08', quantityKg: 7, recipient: 'Kitchen', meal: 'Lunch', peopleServed: 18 });
+  state = legacyIssue(state, { kind: 'usage', date: '2026-12-08', quantityKg: 7, recipient: 'Kitchen', meal: 'Lunch', peopleServed: 18 });
   assert.equal(balance(state).balanceKg, 20);
   assert.equal(balance(state).pendingCount, 2);
   assert.equal(balance(state).pendingUsageKg, 7);
@@ -87,7 +95,7 @@ test('food: a combined clerk-manager account cannot bypass independent approval'
 test('food: quantities, costs, dates and source references are validated', () => {
   for (const quantityKg of [-1, 0, .0001, 1.00001, 1e-12, Number.MIN_VALUE, NaN, Infinity, '12']) assert.throws(() => save(emptyState(), { quantityKg } as never), /quantity/);
   assert.throws(() => save(emptyState(), { totalCost: 1200.5 }), /0 decimal/);
-  assert.throws(() => save(emptyState(), { kind: 'usage', peopleServed: 2.5 }), /0 decimal/);
+  assert.throws(() => save(legacyIssue(emptyState(), {}), { id:'legacy-0', expectedVersion:'legacy-0', kind: 'usage', peopleServed: 2.5 }), /0 decimal/);
   assert.throws(() => save(emptyState(), { source: '   ' }), /reference is required/);
   assert.throws(() => save(emptyState(), { date: '2026-02-30' }), /calendar/);
   assert.throws(() => save(emptyState(), { date: '2026-12-13' }), /future/);
@@ -179,7 +187,7 @@ test('food: clerk cancellation preserves the record and audit trail without alte
 test('food: usage approval cannot consume an unapproved restock and failed approval is atomic', () => {
   let state = save(emptyState(), { quantityKg: 20 });
   const restockId = last(state).id;
-  state = save(state, { kind: 'usage', quantityKg: 5 });
+  state = legacyIssue(state, { kind: 'usage', quantityKg: 5 });
   const usageId = last(state).id, snapshot = JSON.stringify(state);
   assert.throws(() => approve(state, usageId), /exceeds approved stock/);
   assert.equal(JSON.stringify(state), snapshot, 'rejected approval changed neither inventory nor audit');
@@ -189,16 +197,16 @@ test('food: usage approval cannot consume an unapproved restock and failed appro
 
 test('food: backdated usage cannot create an earlier negative balance even when current stock is sufficient', () => {
   let state = approved(emptyState(), { date: '2026-12-10', quantityKg: 100 });
-  state = save(state, { kind: 'usage', date: '2026-12-09', quantityKg: 1 });
+  state = legacyIssue(state, { kind: 'usage', date: '2026-12-09', quantityKg: 1 });
   assert.equal(balance(state).balanceKg, 100);
   assert.throws(() => approve(state), /exceeds approved stock on 2026-12-09/);
 });
 
 test('food: approving another backdated usage cannot invalidate an already approved later day', () => {
   let state = approved(emptyState(), { date: '2026-12-07', quantityKg: 10 });
-  state = approved(state, { kind: 'usage', date: '2026-12-09', quantityKg: 8 });
+  state = approve(legacyIssue(state, { kind: 'usage', date: '2026-12-09', quantityKg: 8 }));
   state = approved(state, { date: '2026-12-10', quantityKg: 100 });
-  state = save(state, { kind: 'usage', date: '2026-12-08', quantityKg: 3 });
+  state = legacyIssue(state, { kind: 'usage', date: '2026-12-08', quantityKg: 3 });
   assert.throws(() => approve(state), /exceeds approved stock on 2026-12-09/);
   assert.equal(balance(state).balanceKg, 102);
 });
@@ -218,23 +226,23 @@ test('food: opening stock is unique per item and must precede the approved ledge
 test('food: same-day incoming stock is available for that day and decimal salt is exact', () => {
   let state = approved(emptyState(), { item: 'salt', quantityKg: .1 });
   state = approved(state, { item: 'salt', quantityKg: .2 });
-  state = approved(state, { item: 'salt', kind: 'usage', quantityKg: .3 });
+  state = approve(legacyIssue(state, { item: 'salt', kind: 'usage', quantityKg: .3 }));
   assert.equal(balance(state, 'salt').balanceKg, 0);
   assert.equal(balance(state, 'salt').restockedKg, .3);
   assert.equal(balance(state, 'beans').balanceKg, 0, 'one item cannot cover another item');
-  state = save(state, { kind: 'usage', quantityKg: .001 });
+  state = legacyIssue(state, { kind: 'usage', quantityKg: .001 });
   assert.throws(() => approve(state), /Beans usage exceeds/);
 });
 
 test('food: inclusive date-range report reconciles starting stock, receipts, usage and closing stock', () => {
   let state = approved(emptyState(), { kind: 'opening', date: '2026-12-06', quantityKg: 20 });
   state = approved(state, { date: '2026-12-07', quantityKg: 15, totalCost: 50000 });
-  state = approved(state, { kind: 'usage', date: '2026-12-07', quantityKg: 5 });
-  state = approved(state, { kind: 'usage', date: '2026-12-08', quantityKg: 8 });
+  state = approve(legacyIssue(state, { kind: 'usage', date: '2026-12-07', quantityKg: 5 }));
+  state = approve(legacyIssue(state, { kind: 'usage', date: '2026-12-08', quantityKg: 8 }));
   state = approved(state, { item: 'posho', kind: 'opening', date: '2026-12-07', quantityKg: 30 });
-  state = approved(state, { item: 'posho', kind: 'usage', date: '2026-12-08', quantityKg: 10 });
-  state = approved(state, { kind: 'usage', date: '2026-12-09', quantityKg: 2 });
-  state = save(state, { kind: 'usage', date: '2026-12-08', quantityKg: 4 });
+  state = approve(legacyIssue(state, { item: 'posho', kind: 'usage', date: '2026-12-08', quantityKg: 10 }));
+  state = approve(legacyIssue(state, { kind: 'usage', date: '2026-12-09', quantityKg: 2 }));
+  state = legacyIssue(state, { kind: 'usage', date: '2026-12-08', quantityKg: 4 });
   const report = foodReport(state, '2026-12-07', '2026-12-08');
   assert.deepEqual(report.rows[0], { item: 'beans', label: 'Beans', openingKg: 20, openingAddedKg: 0, restockedKg: 15, usedKg: 13, closingKg: 22, restockCost: 50000, approvedEntries: 3, pendingCount: 1 });
   assert.equal(report.rows[1].openingKg, 0);

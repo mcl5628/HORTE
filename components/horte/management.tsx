@@ -3,6 +3,7 @@
 import { auditRows, filterAudit, monthlyAuditCsv, parseChange, personName, textValue } from '@/lib/audit';
 export { activityLabel } from '@/lib/audit';
 import { monthlyAttendanceCsv } from '@/lib/daily-attendance';
+import { livestockCsv } from '@/lib/livestock-report';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Download, Printer, Banknote, Fuel, ReceiptText, Sprout, ShoppingBasket, FileSpreadsheet, UsersRound, ClipboardList, History, ShieldCheck, Pencil, ExternalLink, FileText, Eye } from 'lucide-react';
 import { PageProps, Expense, Sale, Production, Crop, Role, Team, TEAMS, TEAM_LABELS, CROP_LABELS, Member, EstateState } from '@/lib/types';
@@ -17,7 +18,8 @@ import { LocalAccountsPanel } from './local-auth';
 import { estateSchedule, type SettingsNavigate } from '@/lib/estate-settings';
 import { dayLabels } from '@/lib/work-calendar';
 import { AccountAccess } from './account-access';
-import { SalesReceipt } from './sales-receipt';
+import { ReceiptNumber, SalesReceipt } from './sales-receipt';
+import { pageLabel } from '@/lib/receipt-numbers';
 import { StaffRecordsPanel } from './operations';
 import { Button, Panel, PageHeading, Field, Input, Select, Badge, Empty, Modal, SearchInput, Stat, Submit, Help } from './ui';
 
@@ -248,8 +250,9 @@ export function ProductionPage(props: PageProps) {
       ? await dispatch('production.save', { ...(editingProduction ? { id: editingProduction.id } : {}), date: txt(form, 'date'), crop: txt(form, 'crop'), block: txt(form, 'block'), quantity: amount(form, 'quantity'), unit: txt(form, 'unit'), grade: txt(form, 'grade'), notes: txt(form, 'notes') })
       : await dispatch('sale.save', { ...(editingSale ? { id: editingSale.id } : {}), date: saleDate,
           crop: saleCrop, buyer: txt(form, 'buyer'), product: selected?.product ?? txt(form, 'product'),
+          buyerPhone: txt(form, 'buyerPhone'), buyerAddress: txt(form, 'buyerAddress'),
           quantity: Number(saleQuantity), unit: selected?.unit ?? 'kg', price: Number(salePrice),
-          received: editingSale?.received || 0, reference: txt(form, 'reference'), ...(receiptId ? { receiptId } : {}) });
+          received: editingSale?.received || 0, reference: txt(form, 'reference') || undefined, ...(receiptId ? { receiptId } : {}) });
     if (ok) setFormKind(null);
   }
   async function collect(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const form = new FormData(event.currentTarget); if (collecting && await dispatch('sale.collect', { id: collecting.id, amount: amount(form, 'amount'), reference: txt(form, 'reference'), date: txt(form, 'date') })) setCollecting(null); }
@@ -273,7 +276,7 @@ export function ProductionPage(props: PageProps) {
     </Panel>}
     <div className="tabs" role="tablist" aria-label="Production or sales"><button type="button" role="tab" aria-selected={tab === 'production'} className={`tab ${tab === 'production' ? 'active' : ''}`} onClick={() => setTab('production')}>Harvest register</button><button type="button" role="tab" aria-selected={tab === 'sales'} className={`tab ${tab === 'sales' ? 'active' : ''}`} onClick={() => setTab('sales')}>Sales & collections</button></div>
     <Panel><div className="toolbar"><SearchInput value={search} onChange={setSearch} placeholder={tab === 'production' ? 'Search blocks, grades or notes' : 'Search buyers or sale references'} /><div className="toolbar-group">{dashboardWeek ? <Button variant="secondary" onClick={() => setDashboardWeek(undefined)}>Week of {prettyDate(dashboardWeek)} · Switch to month</Button> : <MonthInput label="Production and sales month" value={month} onChange={setMonth} />}<Select aria-label="Crop filter" value={crop} onChange={event => setCrop(event.target.value as Crop | 'all')}><option value="all">All crops</option>{Object.entries(CROP_LABELS).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</Select></div></div>
-      {tab === 'production' ? production.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Date</th><th>Crop</th><th>Block</th><th className="numeric">Harvest</th><th>Grade / product</th><th>Notes</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{production.map(record => <tr key={record.id}><td>{prettyDate(record.date)}</td><td><Badge tone={record.crop === 'coffee' ? 'amber' : 'green'}>{CROP_LABELS[record.crop]}</Badge></td><td>{record.block}</td><td className="numeric">{number(record.quantity, 3)} {record.unit}</td><td>{record.grade || '—'}</td><td>{record.notes || '—'}</td><td>{editable && <Button variant="ghost" onClick={() => openProduction(record)} aria-label={`Edit harvest in ${record.block}`}><Pencil size={16} />Edit</Button>}</td></tr>)}</tbody></table></div> : <Empty title="Your harvest register starts here" description="Record coffee and Hass quantities in the units used at the estate. Tea production comes from the plucking register." /> : sales.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Date</th><th>Buyer / product</th><th>Crop</th><th className="numeric">Quantity</th><th className="numeric">Sale (UGX)</th><th className="numeric">Balance</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{sales.map(record => <tr key={record.id}><td>{prettyDate(record.date, { day: 'numeric', month: 'short' })}</td><td><strong>{record.buyer}</strong><small>{record.product} · {record.reference}</small></td><td>{CROP_LABELS[record.crop]}</td><td className="numeric">{number(record.quantity, 3)} {record.unit}</td><td className="numeric">{currency(record.total)}</td><td className="numeric">{currency(record.total - record.received)}</td><td><Badge tone={record.received >= record.total ? 'green' : record.received > 0 ? 'blue' : 'amber'}>{record.received >= record.total ? 'Collected' : record.received > 0 ? 'Part collected' : 'Awaiting payment'}</Badge></td><td>{editable && <div className="toolbar-group">{record.received === 0 && <Button variant="ghost" onClick={() => openSale(record)} aria-label={`Edit sale ${record.reference}`}><Pencil size={16} />Edit</Button>}{record.received < record.total && <Button variant="ghost" onClick={() => setCollecting(record)}>Record collection</Button>}</div>}<SalesReceipt state={state} sale={record} paid={record.received}/></td></tr>)}</tbody></table></div> : <Empty title="No sales in this view" description="Keep each crop sale and the money received against it together, with any balance clearly visible." />}
+      {tab === 'production' ? production.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Date</th><th>Crop</th><th>Block</th><th className="numeric">Harvest</th><th>Grade / product</th><th>Notes</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{production.map(record => <tr key={record.id}><td>{prettyDate(record.date)}</td><td><Badge tone={record.crop === 'coffee' ? 'amber' : 'green'}>{CROP_LABELS[record.crop]}</Badge></td><td>{record.block}</td><td className="numeric">{number(record.quantity, 3)} {record.unit}</td><td>{record.grade || '—'}</td><td>{record.notes || '—'}</td><td>{editable && <Button variant="ghost" onClick={() => openProduction(record)} aria-label={`Edit harvest in ${record.block}`}><Pencil size={16} />Edit</Button>}</td></tr>)}</tbody></table></div> : <Empty title="Your harvest register starts here" description="Record coffee and Hass quantities in the units used at the estate. Tea production comes from the plucking register." /> : sales.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Date</th><th>Buyer / product</th><th>Crop</th><th className="numeric">Quantity</th><th className="numeric">Sale (UGX)</th><th className="numeric">Balance</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{sales.map(record => <tr key={record.id}><td>{prettyDate(record.date, { day: 'numeric', month: 'short' })}</td><td><strong>{record.buyer}</strong><small>{record.product} · {record.reference}</small></td><td>{CROP_LABELS[record.crop]}</td><td className="numeric">{number(record.quantity, 3)} {record.unit}</td><td className="numeric">{currency(record.total)}</td><td className="numeric">{currency(record.total - record.received)}</td><td><Badge tone={record.received >= record.total ? 'green' : record.received > 0 ? 'blue' : 'amber'}>{record.received >= record.total ? 'Collected' : record.received > 0 ? 'Part collected' : 'Awaiting payment'}</Badge></td><td>{editable && <div className="toolbar-group">{record.received === 0 && <Button variant="ghost" onClick={() => openSale(record)} aria-label={`Edit sale ${record.reference}`}><Pencil size={16} />Edit</Button>}{record.received < record.total && <Button variant="ghost" onClick={() => setCollecting(record)}>Record collection</Button>}</div>}<SalesReceipt state={state} sale={record} paid={record.received} dispatch={props.dispatch}/></td></tr>)}</tbody></table></div> : <Empty title="No sales in this view" description="Keep each crop sale and the money received against it together, with any balance clearly visible." />}
     </Panel>
     <Help>Sales and balances follow the invoice date. See Analytics for cash collected by payment date. Linked tea sales use confirmed billable kilograms. Plucker wages use field kilograms.</Help>
     <Modal open={formKind !== null} onClose={() => { if (!busy) setFormKind(null); }} title={formKind === 'production' ? editingProduction ? 'Edit harvest' : 'Record harvest' : editingSale ? 'Edit crop sale' : 'Record crop sale'}>
@@ -293,11 +296,14 @@ export function ProductionPage(props: PageProps) {
             <Field label="Notes" className="full"><textarea className="input" name="notes" rows={3} defaultValue={editingProduction?.notes} /></Field>
             <div className="full"><Help>Use Coffee or Hass for harvests recorded there. For this register, enter one total per block, date, grade and unit.</Help></div>
           </> : <>
+            <ReceiptNumber state={state} sale={editingSale}/>
             <Field label="Crop *"><Select name="crop" value={saleCrop} disabled={!!editingSale?.receiptId}
               onChange={event => { setSaleCrop(event.target.value as Crop); setReceiptId(''); setSelection(''); setSaleQuantity(''); }}>
               {Object.entries(CROP_LABELS).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
             </Select></Field>
             <Field label="Buyer *"><Input name="buyer" defaultValue={editingSale?.buyer} required /></Field>
+            <Field label="Buyer phone (optional)"><Input name="buyerPhone" type="tel" maxLength={32} autoComplete="off" defaultValue={editingSale?.buyerPhone}/></Field>
+            <Field label="Buyer address (optional)"><Input name="buyerAddress" maxLength={200} autoComplete="off" defaultValue={editingSale?.buyerAddress}/></Field>
             {saleCrop === 'tea' ? <>
               <Field label="Product *"><Input name="product" defaultValue={editingSale?.crop === 'tea' ? editingSale.product : 'Green leaf'} required /></Field>
               <Field label="Factory receipt" className="full" hint="Choose a confirmed receipt dated on or before this sale. A separate settlement needs its own reference.">
@@ -323,7 +329,10 @@ export function ProductionPage(props: PageProps) {
                 value={saleQuantity} onChange={event => setSaleQuantity(event.target.value)} required />
             </Field>
             <Field label="Price per unit (UGX) *"><Input name="price" type="number" min="0.001" step="0.001" value={salePrice} onChange={event => setSalePrice(event.target.value)} required /></Field>
-            <Field label="Invoice / sale reference *" className="full"><Input name="reference" defaultValue={editingSale?.reference} required /></Field>
+            <Field label={editingSale && !editingSale.receiptSerial ? 'Invoice / sale reference *' : 'External invoice reference (optional)'} className="full">
+              <Input name="reference" defaultValue={editingSale?.receiptSerial && editingSale.reference === pageLabel(editingSale.receiptSerial) ? '' : editingSale?.reference}
+                required={!!editingSale && !editingSale.receiptSerial}/>
+            </Field>
             <div className="help-note full">Sale value <strong>{previewTotal === null ? 'Enter quantity and price' : money(previewTotal)}</strong>. {previewTotal === 0 ? 'The total must be at least UGX 1.' : 'Record collections separately.'}</div>
           </>}
 
@@ -350,7 +359,12 @@ export function MonthlyExports({state,selectedDate,today}: {state:EstateState; s
     exportCSV(`HORTE-attendance-${month}.csv`, monthlyAttendanceCsv(state, month));
   }
   function moneyCSV() { exportCSV(`HORTE-crop-financials-${month}.csv`, [['HORTE crop summary', month], ['Crop', 'Recorded sales UGX', 'Approved direct expenses UGX', 'Recorded labour UGX', 'Contribution before shared/other costs UGX'], ...(['tea', 'coffee', 'hass'] as Crop[]).map(crop => { const sale = sales.filter(sale => sale.crop === crop).reduce((sum, sale) => sum + sale.total, 0), expense = expenses.filter(expense => expense.crop === crop).reduce((sum, expense) => sum + expense.amount, 0), wage = wages.filter(day => crop === 'tea' ? day.team.startsWith('tea') : day.team === crop).reduce((sum, day) => sum + (day.amount || 0), 0); return [CROP_LABELS[crop], sale, expense, wage, sale - expense - wage]; }), ['Shared expenses not allocated', expenses.filter(expense => expense.crop === 'shared').reduce((sum, expense) => sum + expense.amount, 0)], ['Missing wage rates', missing], ['Past workdays awaiting quantities', pending], ['Note', 'Contribution is based on entered sales and costs, not a complete profit statement. Missing records and unallocated shared costs affect the result.']]); }
+  function livestockDownload() {
+    const end = new Date(Date.UTC(Number(month.slice(0,4)), Number(month.slice(5)), 0)).toISOString().slice(0,10);
+    exportCSV(`HORTE-livestock-${month}.csv`, livestockCsv(state, month + '-01', end > today ? today : end));
+  }
   const reportCards = [
+    { title: 'Livestock', icon: FileSpreadsheet, text: 'Milk, eggs, cattle, poultry, feed, sales and proceeds.', action: livestockDownload },
     { title: 'Tea reconciliation', icon: ReceiptText, text: 'Matched field and factory weights, gains, losses and pending deliveries.', action: teaCSV },
     { title: 'Daily labour & earnings', icon: FileSpreadsheet, text: 'Worker IDs, daily quantities, applicable rates and dated earnings.', action: wagesCSV },
     { title: 'Attendance entries', icon: UsersRound, text: 'Staff and casual attendance, plucker morning check-ins, final leaf weights and book references.', action: attendanceCSV },

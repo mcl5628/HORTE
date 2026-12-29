@@ -8,7 +8,7 @@ import { deliveryCsv, periodReceiptRows, receiptCsv } from '../lib/tea-deliverie
 import { expenseCsvRows, paymentHistoryNote, supplierPayments } from '../lib/expense-ledger';
 import { addDays } from '../lib/format';
 import { buildAnalytics } from '../lib/analytics';
-import { salesDocument } from '../lib/sales-receipt';
+import { receiptBook, salesDocument } from '../lib/sales-receipt';
 import { cropStock } from '../lib/crop-stock';
 import { pluckerRecruitmentWeek, pluckerRecruitmentOpen, pluckerFirstWorkDate, misplacedPluckers } from '../lib/plucker-register';
 import type { Actor, EstateState, Person, Team } from '../lib/types';
@@ -128,8 +128,8 @@ test('positive field weight rounding to zero cannot disappear from payroll', () 
 
 test('turnout creates payroll rows; permanent staff attendance creates no casual wages', () => {
   let state = base();
-  state = attendance(state, 'manager', START, 'tea_casuals');
-  state = attendance(state, 'staff', START, 'coffee', 'present');
+  state = attendance(state, 'manager', SATURDAY, 'tea_casuals');
+  state = attendance(state, 'staff', SATURDAY, 'coffee', 'present');
   assert.deepEqual(calculatePayroll(state, START), []);
   state = attendance(state, 'casual', START, 'coffee');
   assert.equal(calculatePayroll(state, START).length, 1);
@@ -137,7 +137,7 @@ test('turnout creates payroll rows; permanent staff attendance creates no casual
   assert.throws(() => attendance(state, 'unused', START, 'hass', 'official'), /for estate staff/);
   assert.throws(() => weight(state, 10, START, 'PM', 'staff'), /casual workers/);
   let paidWeek = historicalPartial(receiptCash(approvedTea(), 18_000), 6_000);
-  paidWeek = attendance(paidWeek, 'staff', START, 'coffee', 'present');
+  paidWeek = attendance(paidWeek, 'staff', SATURDAY, 'coffee', 'present');
   assert.equal(paidWeek.attendance.at(-1)?.status, 'present', 'staff attendance remains independent of closed casual payroll');
   assert.equal(getWeek(paidWeek, START).final?.total, 18_000);
 });
@@ -521,6 +521,27 @@ function harvested(state = base()) {
 }
 
 const cherryInvoice = { date: START, crop: 'coffee', buyer: 'Alpha Coffee', product: 'Cherry', quantity: 10, unit: 'kg', price: 4000, reference: 'C-10' };
+test('new numbering ignores archived sales and spans both livestock and crops without accepting client numbers', () => {
+  let s = act(act(base(),'production.save',{...cherry,quantity:40}),'sale.save',cherryInvoice);
+  delete s.sales[0].receiptSerial;
+  const old = salesDocument(s,s.sales[0]).reference;
+  s = act(s,'sale.save',{...cherryInvoice,id:s.sales[0].id,receiptSerial:88});
+  assert.equal(s.sales[0].receiptSerial,undefined);
+  assert.equal(salesDocument(s,s.sales[0]).reference,old);
+  s = act(s,'sale.save',{...cherryInvoice,reference:undefined,receiptSerial:997});
+  assert.equal(s.sales[1].receiptSerial,1);
+  assert.equal(s.sales[1].reference,'Book 1 / 00001');
+  assert.equal(receiptBook(s,'archive').length,1);
+  assert.equal(receiptBook(s,'numbered').length,1);
+  s = act(s,'livestock.record',{kind:'opening',product:'milk',quantity:10,date:START});
+  s = act(s,'livestock.review',{id:s.livestockEntries![0].id,decision:'approve'},manager);
+  s = act(s,'livestock.price',{product:'milk',effectiveFrom:START,unitPrice:1000},manager);
+  s = act(s,'livestock.record',{kind:'sale',product:'milk',quantity:1,date:START,buyer:'Shop',buyerPhone:'0700000001',buyerAddress:'Town'});
+  assert.equal(s.livestockEntries!.at(-1)?.receiptSerial,2);
+  s = act(s,'sale.save',{...cherryInvoice,reference:'C-11'});
+  assert.equal(s.sales[2].receiptSerial,3);
+  assert.deepEqual(receiptBook(s,'numbered').map(p=>p.receiptSerial),[3,2,1]);
+});
 test('crop sales require positive values and a unique buyer invoice even on edits', () => {
   const s = act(harvested(), 'sale.save', cherryInvoice);
   for (const changes of [{}, {buyer:' ALPHA   coffee ',reference:'c 10',price:4200,date:SATURDAY}])
@@ -573,7 +594,8 @@ test('production and sales protect quantities by date, unit and grade on new ent
 });
 
 test('sales use exact quantities and prices; collections do not create payroll funding', () => {
-  let state = act(harvested(), 'sale.save', { date: START, crop: 'coffee', buyer: 'Coffee Buyer', product: 'Cherry', quantity: 12.5, unit: 'kg', price: 1_000, reference: 'Sale C-1' });
+  let state = act(harvested(), 'sale.save', { date: START, crop: 'coffee', buyer: 'Coffee Buyer', buyerPhone:'0700 000 002',
+    buyerAddress:'Market Road', product: 'Cherry', quantity: 12.5, unit: 'kg', price: 1_000, reference: 'Sale C-1' });
   assert.equal(state.sales[0].total, 12_500); assert.equal(state.sales[0].received, 0);
   const saleId = state.sales[0].id;
   const invoice = salesDocument(state, state.sales[0]);
@@ -581,6 +603,8 @@ test('sales use exact quantities and prices; collections do not create payroll f
   state = act(state, 'sale.collect', { id: saleId, amount: 5_000, reference: 'Collection C-2' });
   const receipt = salesDocument(state, state.sales[0]);
   assert.equal(receipt.reference, invoice.reference);
+  assert.equal(receipt.buyerPhone,'0700 000 002');
+  assert.equal(receipt.buyerAddress,'Market Road');
   assert.equal(receipt.documentType, 'Sales receipt');
   assert.equal(receipt.balance, 7500);
   assert.equal(receipt.payments[0].reference, 'Collection C-2');
@@ -1052,7 +1076,24 @@ test('plucker weights appear only from the final report and stay distinct from m
   v=dailyAttendance(s,manager,localInstant(ROSTER_WEEK,'19:00'));assert.equal(v.pluckers?.report?.totalKg,23.5);assert.equal(v.pluckers?.weighed[0].workerId,a.id);assert.equal(v.pluckers?.zero[0].workerId,b.id);assert.equal(v.pluckers?.report?.rows.length,2);
   v=dailyAttendance(s,manager,localInstant(addDays(ROSTER_WEEK,1),'06:00'));assert.equal(v.pluckers?.report,null);
 });
-test('only a saved mark for the same inactive staff member and date remains correctable', () => {
+test('staff marks are correctable until midnight in Uganda and then even blank days lock', () => {
+  const mon = ROSTER_WEEK, tue = addDays(mon,1);
+  const s = rosterBase();
+  s.people.push({id:'staff1',workerNo:'S1',name:'Staff One',kind:'staff',team:'coffee',active:true},
+    {id:'staff2',workerNo:'S2',name:'Staff Two',kind:'staff',team:'hass',active:true});
+  const mark = {personId:'staff1',date:mon,team:'hass',status:'present',source:'HORTE staff register',notes:'Field duty'};
+  const present = rosterAction(s,'attendance.save',mark,mon,'09:00');
+  const correction = {...mark,id:present.attendance[0].id,status:'absent'};
+  const absent = rosterAction(present,'attendance.save',correction,mon,'23:59');
+  assert.equal(absent.attendance.length,1);
+  assert.equal(absent.attendance[0].status,'absent');
+  assert.equal(absent.attendance[0].notes,mark.notes);
+  assert.throws(()=>rosterAction(absent,'attendance.save',{...correction,status:'present'},tue,'00:00'),/locked/);
+  assert.throws(()=>rosterAction(absent,'attendance.save',{...mark,personId:'staff2'},tue,'00:00'),/locked/);
+  assert.equal(rosterAction(absent,'attendance.save',{...mark,date:tue},tue,'00:01').attendance.length,2);
+});
+
+test('inactive staff cannot receive new attendance or have earlier marks changed', () => {
   let s = rosterBase();
   const original: Person = {id:'s1',workerNo:'S-01',name:'Former staff',kind:'staff',team:'coffee',staffRole:'clerk',active:true};
   s.people.push(original, {...original,id:'s2',workerNo:'S-02',name:'Other staff'});
@@ -1068,9 +1109,9 @@ test('only a saved mark for the same inactive staff member and date remains corr
   assert.throws(()=>record({id:old.id,personId:'s2'}),/original person and date/);
   assert.equal(dailyAttendance(s,clerk,localInstant(tue,'10:00')).staff.length,1);
   assert.equal(dailyAttendance(s,clerk,localInstant(mon,'10:00')).staff[0].status,'present');
-  s = record({id:old.id,status:'absent'});
+  assert.throws(()=>record({id:old.id,status:'absent'}),/locked/);
   assert.equal(s.attendance.length,1);
-  assert.equal(s.attendance[0].status,'absent');
+  assert.equal(s.attendance[0].status,'present');
   assert.equal(s.attendance[0].date,mon);
   s = rosterAction(s,'person.save',{...original},tue,'10:15',director);
   assert.equal(record({date:tue}).attendance.length,2);
@@ -1261,8 +1302,8 @@ test('director alone maintains staff identities; clerk alone records staff prese
   assert.throws(() => act(s,'person.save',{...newPerson,name:'Changed'},manager), /role does not permit/);
   assert.throws(() => act(s,'attendance.save',{personId:newPerson.id,date:START,team:'coffee',status:'present',source:'Book'},director), /role does not permit/);
   assert.throws(() => act(s,'attendance.save',{personId:newPerson.id,date:START,team:'coffee',status:'present',source:'Book'},manager), /role does not permit/);
-  assert.throws(() => act(s,'attendance.save',{personId:newPerson.id,date:START,team:'coffee',status:'leave',source:'Book'},clerk), /Present or Absent/);
-  const present=act(s,'attendance.save',{personId:newPerson.id,date:START,team:'coffee',status:'present',source:'Book'},clerk);
+  assert.throws(() => act(s,'attendance.save',{personId:newPerson.id,date:SATURDAY,team:'coffee',status:'leave',source:'Book'},clerk), /Present or Absent/);
+  const present=act(s,'attendance.save',{personId:newPerson.id,date:SATURDAY,team:'coffee',status:'present',source:'Book'},clerk);
   assert.equal(present.attendance.find(a=>a.personId===newPerson.id)?.status,'present');
   assert.equal(s.attendance.length,0);
   const combined={...director,roles:['director','manager','clerk'] as Actor['roles']};

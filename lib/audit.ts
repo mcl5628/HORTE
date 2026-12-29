@@ -58,6 +58,7 @@ const labels: Record<string, string> = {
   'expense.pay': 'Expense payment recorded',
   'sale.save': 'Crop sale recorded',
   'sale.collect': 'Buyer payment recorded',
+  'receipt.print': 'Customer copy requested',
   'production.save': 'Harvest recorded',
   'member.save': 'Account access updated',
   'plucker.morningMark': 'Morning plucker check-in changed',
@@ -227,6 +228,7 @@ export function auditBrief(event: AuditEvent, state: EstateState) {
     case 'expense.approve': return `${textValue(row.description)} · ${money(Number(row.amount || 0))} · Approved by ${textValue(row.approvedByName)}`;
     case 'expense.save': return `${textValue(row.description)} · ${money(Number(row.amount || 0))} · ${textValue(row.supplier)}`;
     case 'expense.pay': return `${textValue(row.supplier)} · ${money(value)} paid on ${textValue(context.date)}${reference ? ` · ${reference}` : ''}`;
+    case 'receipt.print': return textValue(row.reference);
     case 'sale.save': return `${textValue(row.buyer)} · ${textValue(row.product)} · ${money(Number(row.total || 0))}`;
     case 'sale.collect': return `${textValue(row.buyer)} · ${money(value)} received on ${textValue(context.date)}${reference ? ` · ${reference}` : ''}`;
     case 'production.save': return `${CROP_LABELS[row.crop as Crop] || 'Crop'} · ${number(Number(row.quantity || 0), 3)} ${textValue(row.unit)} · ${textValue(row.block)}`;

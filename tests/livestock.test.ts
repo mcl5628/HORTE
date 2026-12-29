@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyAction, emptyState } from '../lib/domain';
 import { availableForSale, livestockSummary, sellingPrice } from '../lib/livestock';
-import { saleReference, salesDocument } from '../lib/sales-receipt';
+import { filterReceiptBook, receiptBook, saleReference, salesDocument, type BookFilter } from '../lib/sales-receipt';
+import { wasPrinted } from '../lib/sales-receipt';
+import { nextReceiptSerial, pageLabel, pageNumber, shillingsInWords } from '../lib/receipt-numbers';
 import { eggCount, eggLabel, eggStockThrough } from '../lib/eggs';
-import { animalRegister, saleAnimals, unassigned } from '../lib/animals';
+import { animalAge, animalAgeLabel, animalRegister, saleAnimals, unassigned } from '../lib/animals';
 import { approvedValue, curveData, dayTotal, sessionIndex, trend } from '../lib/animal-production';
 import { attentionVisible, buildAttention } from '../lib/attention';
 import { previousWeekDrafts } from '../lib/drafts';
@@ -17,6 +19,7 @@ function account(role: Role, id: string = role): Actor {
   return { id, email: id + '@example.test', name: id, today, roles: [role] };
 }
 const clerk = account('clerk'), manager = account('manager'), other = account('manager','other'), director = account('director');
+const buyerContact = { buyerPhone: '0700 000 001', buyerAddress: 'Market Road, Fort Portal' };
 const cash = { method: 'cash', managerEmail: manager.email, reference: 'RC-12' };
 function farm() {
   let state = emptyState();
@@ -41,7 +44,7 @@ function milkSales() {
   const f = farm();
   f.approve(f.record({kind:'opening', product:'milk', quantity:10}));
   f.act(manager,'price',{product:'milk',effectiveFrom:today,unitPrice:2000});
-  const order = {kind:'sale', product:'milk', quantity:3, buyer:'Same buyer'};
+  const order = {kind:'sale', product:'milk', quantity:3, ...buyerContact, buyer:'Same buyer'};
   return { ...f, order, decide: (id:string, decision='approve') =>
     f.act(director,'receive',{id,decision,reason:'Verify stock again'}) };
 }
@@ -76,7 +79,7 @@ test('a later split consumes only its share of a backdated sale and subsequent h
     const limit = health ? 39 : 40;
     assert.equal(saleAnimals(f.read().livestockEntries!,'birds',date)[0].count,limit);
     f.act(manager,'price',{product:'birds',unitPrice:5000,effectiveFrom:date});
-    const sale = {kind:'sale',animalId,product:'birds',buyer:'Buyer',date};
+    const sale = {kind:'sale',animalId,product:'birds',...buyerContact, buyer:'Buyer',date};
     assert.throws(() => f.record({...sale,quantity:limit+1}));
     f.approve(f.record({...sale,quantity:limit}));
     assert.deepEqual(animalRegister(f.read().livestockEntries!).map(a=>a.count),[40-limit,60]);
@@ -92,7 +95,7 @@ test('a departure exemption completes the day without a false reading and is voi
   f.approve(f.record({...production,animalId,session:'morning',quantity:4}));
   assert.throws(() => f.record(evening));
   f.act(manager,'price',{product:'cattle',effectiveFrom:today,unitPrice:500000});
-  const saleId = f.record({kind:'sale',product:'cattle',animalId,quantity:1,buyer:'Farm'});
+  const saleId = f.record({kind:'sale',product:'cattle',animalId,quantity:1,...buyerContact, buyer:'Farm'});
   f.approve(saleId);
   assert.throws(() => f.record({...evening,note:''}));
   assert.throws(() => f.record({...evening,quantity:1}));
@@ -161,6 +164,9 @@ test('identical invoices remain distinct and an approved reversal restores stock
   assert.equal(s.sales[0].sale.id,first);
   assert.equal(f.read().livestockEntries!.find(e => e.id === second)!.status,'approved');
   assert.throws(() => salesDocument(f.read(),b.sale),/reversed/);
+  assert.ok(!receiptBook(f.read()).some(row => row.sale.id === b.sale.id));
+  assert.equal(receiptBook(f.read(),'numbered').find(row=>row.sale.id===b.sale.id)?.stamp,'Cancelled');
+  assert.equal(nextReceiptSerial(f.read()),3);
   assert.throws(() => f.decide(id));
   assert.throws(() => f.record(correction));
   f.approve(f.record({...f.order,quantity:7}));
@@ -171,7 +177,7 @@ test('corrected egg sale restores tray carry and a new invoice can use the relea
   const f = farm();
   f.approve(f.record({kind:'opening',product:'eggs',quantity:31}));
   f.act(manager,'price',{product:'eggs',priceUnit:'tray',effectiveFrom:today,unitPrice:12000});
-  const order = {kind:'sale',product:'eggs',quantity:30,buyer:'Shop'};
+  const order = {kind:'sale',product:'eggs',quantity:30,...buyerContact, buyer:'Shop'};
   const saleId = f.record(order);
   f.approve(saleId);
   const id = f.record({kind:'reversal',saleId,note:'Wrong invoice',stockVerified:true});
@@ -302,7 +308,7 @@ test('egg sales use whole trays at the exact tray price and leave loose eggs in 
   assert.equal(f.summary().stock.eggs, 65);
   assert.throws(() => f.act(manager, 'price', { product: 'eggs', effectiveFrom: today, unitPrice: 500 }), /tray/);
   f.act(manager, 'price', { product: 'eggs', effectiveFrom: today, unitPrice: 14000, priceUnit: 'tray' });
-  const order = { kind: 'sale', product: 'eggs', buyer: 'Market' };
+  const order = { kind: 'sale', product: 'eggs', ...buyerContact, buyer: 'Market' };
   assert.throws(() => f.record({ ...order, quantity: eggCount(1,4) }), /full trays/);
   f.approve(f.record({ ...order, quantity: eggCount(2,0) }));
   assert.equal(f.summary().sold, 28000);
@@ -358,7 +364,7 @@ test('legacy egg prices convert once for new sales and past partial sales retain
     recordedAt: today, recordedBy: manager.id, recordedName: manager.name, note: '' }];
   state.livestockEntries!.push({ ...state.livestockEntries![0], id: 'old-sale', kind: 'sale', buyer: 'Store',
     quantity: 4, unitPrice: 500, priceId: 'old', total: 2000 });
-  f.approve(f.record({ kind: 'sale', product: 'eggs', quantity: 60, buyer: 'Market' }));
+  f.approve(f.record({ kind: 'sale', product: 'eggs', quantity: 60, ...buyerContact, buyer: 'Market' }));
   assert.deepEqual(f.summary().sales.map(s => s.sale.total), [2000, 30000]);
   assert.equal(f.summary().stock.eggs, 6);
   assert.equal(f.read().livestockPrices![0].unitPrice, 500);
@@ -371,7 +377,94 @@ function morning(f: ReturnType<typeof farm>) {
   f.approve(animalId);
   f.approve(f.record({ ...production, animalId, session:'morning' }));
 }
-const sale = { kind: 'sale', product: 'milk', quantity: 3.125, unitPrice: 2000, buyer: 'Shop', amount: 4000, ...cash };
+const sale = { kind: 'sale', product: 'milk', quantity: 3.125, unitPrice: 2000, ...buyerContact, buyer: 'Shop', amount: 4000, ...cash };
+
+test('fresh book reserves one page per new sale including pending and void pages, and tracks copies by confirmed amount', () => {
+  const f = milkSales();
+  const saved = f.record({...f.order,receiptSerial:87654});
+  const pages = () => receiptBook(f.read(),'numbered');
+  assert.equal(pages()[0].stamp,'Pending');
+  assert.equal(pages()[0].receiptSerial,1);
+  const print = {type:'receipt.print', payload:{id:saved,receiptSerial:1,received:0}};
+  assert.throws(()=>applyAction(f.read(),print,clerk), /cannot be printed/);
+  f.reject(saved);
+  assert.equal(pages()[0].stamp,'Void');
+  const id = f.record(f.order);
+  f.approve(id);
+  assert.deepEqual(pages().map(p=>p.receiptSerial),[2,1]);
+  const action = {...print,payload:{id,receiptSerial:2,received:0}};
+  const copy = applyAction(f.read(),action,director);
+  assert.equal(wasPrinted(copy,pages()[0].sale,0),true);
+  assert.equal(wasPrinted(copy,pages()[0].sale,6000),false);
+  assert.deepEqual(copy.livestockEntries,f.read().livestockEntries);
+  assert.equal(nextReceiptSerial(copy),3);
+  assert.equal(pageNumber(1),'00001');
+  assert.equal(pageLabel(99999),'Book 1 / 99999');
+  assert.equal(pageLabel(100000),'Book 2 / 00001');
+  assert.equal(shillingsInWords(1500000),'One million five hundred thousand Uganda shillings only');
+  assert.equal(shillingsInWords(1021),'One thousand and twenty-one Uganda shillings only');
+});
+
+test('receipt book combines crop and approved livestock sales once, with the same amounts as printed copies', () => {
+  const f = milkSales();
+  const id = f.record({...f.order,...cash,amount:3000});
+  assert.equal(receiptBook(f.read()).length,0);
+  f.approve(id);
+  f.record({...cash,reference:'PAY-2',kind:'payment',amount:1500,saleId:id});
+  f.reject(f.record(f.order));
+  const state = f.read();
+  const crop = {buyer:'Sample trader',product:'Grade A',quantity:2,unit:'kg',price:1000,total:2000};
+  state.sales = [
+    {...crop,id:'sale_coffee',crop:'coffee',date:'2026-12-18',reference:'C-9',received:2000},
+    {...crop,id:'sale_hass',crop:'hass',date:'2026-12-19',reference:'H-8',received:0},
+    {...crop,id:'sale_tea',crop:'tea',date:'2026-12-17',reference:'T-5',received:500},
+  ];
+  const before = structuredClone(state);
+  const book = receiptBook(state);
+  assert.deepEqual(book.map(r => r.product),['milk','hass','coffee','tea']);
+  assert.equal(book[0].received,3000);
+  assert.equal(book[0].balance,3000);
+  assert.equal(book[0].pending,1500);
+  for (const {sale,product,...summary} of book) {
+    const {payments,...printed} = salesDocument(state,sale);
+    assert.deepEqual(summary,printed);
+  }
+  const find = (change:Partial<BookFilter>) => filterReceiptBook(book,{product:'all',status:'all',query:'',from:'',to:'',...change});
+  assert.deepEqual(find({status:'Unpaid'}),[book[1]]);
+  assert.deepEqual(find({product:'coffee',status:'Paid in full'}),[book[2]]);
+  assert.deepEqual(find({query:'0700000001'}),[book[0]]);
+  assert.deepEqual(find({query:'c-9'}),[book[2]]);
+  assert.deepEqual(find({query:book[3].reference}),[book[3]]);
+  assert.deepEqual(find({from:'2026-12-18',to:'2026-12-19'}),[book[1],book[2]]);
+  assert.deepEqual(state,before);
+});
+
+test('livestock invoices keep the buyer details from the sale through payment and reprinting', () => {
+  const f = milkSales();
+  for (const buyerPhone of [undefined, '  ', 'abc', '123', '+256 70X 000 001', '1'.repeat(16)]) {
+    assert.throws(() => f.record({...f.order,buyerPhone}), /phone number/i);
+  }
+  for (const buyerAddress of [undefined, '  ', 'x'.repeat(201)]) {
+    assert.throws(() => f.record({...f.order,buyerAddress}), /buyer address/i);
+  }
+  assert.equal(f.summary().reserved.milk,0);
+  const saleId = f.record({...f.order,buyerPhone:'  +256 700 000 001  ',buyerAddress:'  Market Road, Fort Portal  '});
+  f.approve(saleId);
+  const document = () => salesDocument(f.read(), f.read().livestockEntries!.find(e => e.id === saleId)!);
+  assert.equal(document().documentType,'Sales invoice');
+  assert.equal(document().buyerPhone,'+256 700 000 001');
+  assert.equal(document().buyerAddress,buyerContact.buyerAddress);
+  f.approve(f.record({kind:'payment',saleId,amount:6000,...cash,buyerPhone:'0700000002',buyerAddress:'Other address'}));
+  assert.equal(document().documentType,'Sales receipt');
+  assert.equal(document().buyerPhone,'+256 700 000 001');
+  assert.equal(document().buyerAddress,buyerContact.buyerAddress);
+  const legacy = {...f.read().livestockEntries!.find(e => e.id === saleId)!,buyerPhone:undefined,buyerAddress:undefined};
+  const reprint = salesDocument(f.read(),legacy);
+  assert.equal(reprint.buyer,f.order.buyer);
+  assert.equal(reprint.buyerPhone,undefined);
+  assert.equal(reprint.buyerAddress,undefined);
+  assert.equal(reprint.received,6000);
+});
 
 test('pending stock is reserved once and confirmed receipts exclude pending and rejected payments', () => {
   const f = farm();
@@ -413,7 +506,7 @@ test('credit sales deduct whole trays at sale once, with no proof of payment unt
   const f = farm();
   f.approve(f.record({kind:'opening', date:'2026-12-18', product:'eggs', quantity:65}));
   f.act(manager,'price',{product:'eggs', effectiveFrom:today, priceUnit:'tray', unitPrice:14000});
-  const sale = { kind:'sale', product:'eggs', quantity:60, buyer:'Shop' };
+  const sale = { kind:'sale', product:'eggs', quantity:60, ...buyerContact, buyer:'Shop' };
   const rejected = f.record(sale);
   assert.equal(availableForSale(f.read().livestockEntries!, 'eggs', '2026-12-19'), 5);
   f.reject(rejected);
@@ -437,11 +530,11 @@ test('sale picker removes reserved tags and reduces batch counts until rejection
   f.approve(flock);
   for (const product of ['birds','cattle']) f.act(manager,'price',{product, effectiveFrom:today,unitPrice:10000});
   const available = (species:'birds'|'cattle') => saleAnimals(f.read().livestockEntries!, species, today);
-  const id = f.record({kind:'sale',product:'cattle',animalId:tag,quantity:1,buyer:'Buyer'});
+  const id = f.record({kind:'sale',product:'cattle',animalId:tag,quantity:1,...buyerContact, buyer:'Buyer'});
   assert.equal(available('cattle').length, 0);
   f.reject(id);
   assert.equal(available('cattle').length, 1);
-  const birdSale = f.record({kind:'sale',product:'birds',animalId:flock,quantity:4,buyer:'Buyer'});
+  const birdSale = f.record({kind:'sale',product:'birds',animalId:flock,quantity:4,...buyerContact, buyer:'Buyer'});
   assert.equal(available('birds')[0].count,2);
   f.approve(birdSale);
   assert.equal(available('birds')[0].count,2);
@@ -451,7 +544,7 @@ test('sale picker removes reserved tags and reduces batch counts until rejection
 test('manager alone publishes prices, and the server locks each sale to the applicable version', () => {
   const f = farm();
   const price = { product: 'eggs', effectiveFrom: '2026-12-19', unitPrice: 15000, priceUnit: 'tray' };
-  const order = { kind: 'sale', product: 'eggs', buyer: 'Market', quantity: 90, date: '2026-12-19' };
+  const order = { kind: 'sale', product: 'eggs', ...buyerContact, buyer: 'Market', quantity: 90, date: '2026-12-19' };
   f.approve(f.record({ kind: 'opening', product: 'eggs', quantity: 300, date: '2026-12-17' }));
   for (const role of [clerk, director]) assert.throws(() => f.act(role, 'price', price), /role/);
   for (const change of [{ unitPrice: 0 }, { unitPrice: 1.5 }, { unitPrice: null }, { product: 'tea' },
@@ -485,7 +578,7 @@ test('a specific animal price takes priority until the manager restores the prod
   const offer = { ...base, animalId, unitPrice: 900000 };
   assert.throws(() => f.act(manager, 'price', { ...offer, product: 'birds' }));
   const special = f.act(manager, 'price', offer);
-  const order = { kind: 'sale', product: 'cattle', animalId, quantity: 1, buyer: 'Market' };
+  const order = { kind: 'sale', product: 'cattle', animalId, quantity: 1, ...buyerContact, buyer: 'Market' };
   assert.throws(() => f.record({ ...order, unitPrice: base.unitPrice }), /match/);
   const first = f.record(order);
   assert.equal(f.read().livestockEntries!.at(-1)?.priceId, special);
@@ -610,7 +703,7 @@ test('approvals reserve stock, reject fractional animals and protect past daily 
   assert.throws(() => f.approve(first, { ...clerk, roles: ['clerk','manager'] }));
   assert.throws(() => f.record(birds));
   f.approve(first);
-  const sell = { ...birds, kind: 'sale', date: '2026-12-19', buyer: 'Buyer', unitPrice: 12000 };
+  const sell = { ...birds, kind: 'sale', date: '2026-12-19', ...buyerContact, buyer: 'Buyer', unitPrice: 12000 };
   f.act(manager, 'price', { product: 'birds', effectiveFrom: sell.date, unitPrice: sell.unitPrice });
   const pending = f.record(sell);
   assert.throws(() => f.record(sell), /stock/);
@@ -646,7 +739,7 @@ test('existing opening stock can be tagged exactly once without double counting'
   assert.equal(f.summary().stock.cattle,2);
   assert.throws(() => f.record({...production,animalId:second,session:'morning'}),/milking/);
   assert.throws(() => f.record({kind:'change',animalId:second,stage:'milking',note:'Wrong sex'}));
-  const exit = {kind:'sale',animalId:second,quantity:1,product:'cattle',unitPrice:500000,buyer:'Buyer'};
+  const exit = {kind:'sale',animalId:second,quantity:1,product:'cattle',unitPrice:500000,...buyerContact, buyer:'Buyer'};
   f.act(manager, 'price', { product: 'cattle', effectiveFrom: today, unitPrice: exit.unitPrice });
   const saleId = f.record(exit);
   assert.throws(() => f.record(exit));
@@ -689,9 +782,45 @@ test('approved sessions add stock exactly once and curves preserve missing, zero
   assert.throws(() => f.record({kind:'loss',quantity:1,product:'cattle',animalId,date:'2026-12-19',note:'Death'}));
 });
 
+test('calendar ages include completed months, leap birthdays and remaining days', () => {
+  assert.equal(animalAge(today,today),'0 days');
+  assert.equal(animalAge('2026-12-19',today),'1 day');
+  assert.equal(animalAge('2025-11-19',today),'1 year 1 month 1 day');
+  assert.equal(animalAge('2026-01-31','2026-02-28'),'1 month');
+  assert.equal(animalAge('2026-01-31','2026-03-01'),'1 month 1 day');
+  assert.equal(animalAge('2024-02-29','2025-02-28'),'1 year');
+  assert.equal(animalAge('2024-02-29','2028-02-29'),'4 years');
+  assert.equal(animalAge('2026-02-29',today),undefined);
+  assert.equal(animalAge('2026-12-21',today),undefined);
+});
+
+test('farm births need a valid date and keep ageing from birth until approved departure', () => {
+  const f = farm();
+  const calf = {...cow,source:'birth',stage:'femaleCalf',date:'2026-12-18'};
+  assert.throws(() => f.record({...calf,age:'1 month'}), /date of birth/);
+  assert.throws(() => f.record({...batch,source:'birth'}), /hatch date/);
+  assert.throws(() => f.record({...calf,born:'2026-12-19'}), /birth or hatch/);
+  assert.throws(() => f.record({...calf,born:'2026-02-29'}), /birth or hatch/);
+  const animalId = f.record({...calf,born:'2026-11-16',age:'2 years'});
+  const profiles = () => animalRegister(f.read().livestockEntries!);
+  assert.equal(profiles().length,0);
+  f.approve(animalId);
+  const active = profiles()[0];
+  assert.equal(active.age,'');
+  assert.equal(animalAgeLabel(active,today),'1 month 4 days');
+  assert.equal(animalAgeLabel(active,'2026-12-21'),'1 month 5 days');
+  assert.equal(animalAgeLabel({...active,born:''},today),'At least 2 days');
+  assert.equal(animalAgeLabel({...active,source:'opening',born:'',age:'3 weeks'},today),'3 weeks (estimated at registration)');
+  const loss = f.record({kind:'loss',animalId,product:'cattle',quantity:1,date:'2026-12-19',note:'Death'});
+  assert.equal(profiles()[0].closedOn,undefined);
+  f.approve(loss);
+  assert.equal(profiles()[0].closedOn,'2026-12-19');
+  assert.equal(animalAgeLabel(profiles()[0],today),'1 month 3 days');
+});
+
 test('splitting a poultry batch preserves stock and permits production only from layers', () => {
   const f = farm();
-  const id = f.record({...batch,source:'birth',stage:'chick',sex:'Unknown'});
+  const id = f.record({...batch,source:'birth',stage:'chick',sex:'Unknown',born:'2026-07-19'});
   f.approve(id);
   const next = {kind:'change',animalId:id,stage:'layer',count:4,note:'Started laying',code:'LAY-01'};
   assert.throws(() => f.record({...next,count:7}));
@@ -702,6 +831,7 @@ test('splitting a poultry batch preserves stock and permits production only from
   const birds = animalRegister(f.read().livestockEntries!);
   assert.equal(birds.find(b => b.id === id)?.count,2);
   assert.equal(birds.find(b => b.id === child)?.count,4);
+  assert.deepEqual(birds.map(b => animalAgeLabel(b,today)),['5 months 1 day','5 months 1 day']);
   const eggs = {kind:'production',product:'eggs',quantity:3,animalId:child};
   assert.throws(() => f.record({...eggs,animalId:id}));
   f.approve(f.record(eggs));
@@ -714,7 +844,7 @@ test('splitting a poultry batch preserves stock and permits production only from
 test('a pending flock loss cannot also be allocated to a later batch split', () => {
   const f = farm();
   const date = '2026-12-19';
-  const animalId = f.record({...batch,stage:'chick',sex:'Unknown',source:'birth',date});
+  const animalId = f.record({...batch,stage:'chick',sex:'Unknown',source:'birth',date,born:date});
   f.approve(animalId);
   const loss = f.record({kind:'loss',product:'birds',animalId,date,quantity:4,note:'Loss'});
   const change = {kind:'change',animalId,stage:'pullet',count:4,code:'P-02',note:'Growing'};

@@ -111,6 +111,7 @@ export interface FoodDailyReport {
   recommendedKg: Record<FoodItem, number>; issuedKg: Record<FoodItem, number>;
   morningReportId?: string; noPluckingOverride: boolean;
   source: string; notes?: string; adjustmentReason?: string;
+  lateReason?: string; unmarkedStaff?: number;
   recordedAt: string; recordedBy: string; recordedByName: string; submittedAt: string;
   updatedAt?: string; updatedBy?: string; updatedByName?: string;
   approvedAt?: string; approvedBy?: string; approvedByName?: string; issuedEntryIds?: string[];
@@ -151,7 +152,7 @@ export interface TeaInputEntry {
   approvedAt?: string; approvedBy?: string; approvedByName?: string; reviewNote?: string; reviewedAt?: string; reviewedBy?: string; reviewedByName?: string;
   cancelledAt?: string; cancelledBy?: string;
 }
-export interface Sale { id: string; date: string; originalDate?: string; crop: Crop; buyer: string; product: string; quantity: number; unit: string; price: number; total: number; received: number; reference: string; receiptId?: string; }
+export interface Sale { id: string; date: string; originalDate?: string; crop: Crop; buyer: string; buyerPhone?: string; buyerAddress?: string; product: string; quantity: number; unit: string; price: number; total: number; received: number; reference: string; receiptId?: string; receiptSerial?: number; issuedBy?: string; }
 export interface Production { id: string; date: string; crop: Crop; block: string; quantity: number; unit: string; grade: string; notes: string; }
 export interface AuditEvent { id: string; at: string; actor: string; actorId: string; action: string; detail: string; }
 export interface Member { authUserId?: string; email: string; name: string; roles: Role[]; team?: Team; active: boolean; accessSince?: number; }
