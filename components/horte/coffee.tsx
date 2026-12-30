@@ -1,4 +1,5 @@
 'use client';
+import { inputAttendanceIssue } from '@/lib/tea-inputs';
 import { InputPicker } from './input-picker';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Coffee, Leaf, PackagePlus, Sun, Download, ShieldCheck, Pencil, CheckCircle2 } from 'lucide-react';
@@ -110,6 +111,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
   const set = (key: keyof typeof form, value: string) => setForm((prev) => ({ ...prev, [key]: value }));
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (useIssue) return;
     const original = editor && editor !== 'new' ? editor : null;
     const payload = {
       ...form,
@@ -139,6 +141,10 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
       notify(type === 'approve' ? 'Coffee activity approved and locked.' : 'Coffee activity updated.');
     }
   }
+  const todayIssue = canEdit ? inputAttendanceIssue(state, 'coffee', today) : '';
+  const useIssue = editor && form.kind === 'input' ? inputAttendanceIssue(state, 'coffee', form.date) : '';
+  const reviewIssue = review?.kind === 'input' && review.status === 'pending'
+    ? inputAttendanceIssue(state, 'coffee', review.date) : '';
   const editing = editor && editor !== 'new' ? editor : null;
   const harvest = harvestById.get(form.batchId);
   const reviewHarvest = review?.batchId ? harvestById.get(review.batchId) : undefined;
@@ -151,7 +157,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
         description="Trace inputs, harvested coffee and dried output by block and batch. Approved applications reduce shared stock in Store."
       >
         {canEdit && (
-          <Button onClick={() => open('input')}>
+          <Button onClick={() => open(todayIssue ? 'harvest' : 'input')}>
             <PackagePlus size={16} /> New record
           </Button>
         )}
@@ -189,7 +195,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
                 key={item}
                 type="button"
                 variant="secondary"
-                disabled={!canEdit || busy}
+                disabled={!canEdit || busy || (item === 'input' && !!todayIssue)}
                 onClick={() => open(item)}
               >
                 {item === 'input' ? (
@@ -203,6 +209,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
               </Button>
             ))}
           </div>
+          {todayIssue && <Help tone="warning">{todayIssue} For an earlier date, use Store.</Help>}
           <Help>
             Fresh harvests receive a permanent batch reference. Drying must be linked to an approved harvest. Dry
             weight cannot exceed the corresponding wet harvest quantity, and a batch cannot have multiple active
@@ -426,6 +433,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
         wide
       >
         <form className="stack" onSubmit={submit}>
+          {useIssue && <Help tone="warning">{useIssue}</Help>}
           <div className="form-grid">
             <Field label="Activity">
               <Select
@@ -433,7 +441,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
                 value={form.kind}
                 onChange={(e) => {
                   const k = e.target.value as CoffeeEntry['kind'];
-                  setForm(initial(k, today));
+                  setForm(initial(k, form.date));
                 }}
               >
                 {Object.entries(labels).map(([key, label]) => (
@@ -624,7 +632,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
             <Button type="button" variant="secondary" onClick={() => setEditor(null)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy || !canEdit || !!useIssue}>
               Save for approval
             </Button>
           </div>
@@ -677,6 +685,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
             {review.moisturePct !== undefined && <p>Moisture: {review.moisturePct}%</p>}
             {review.storage && <p>Stored at: {review.storage}</p>}
             {review.notes && <p>Notes: {review.notes}</p>}
+            {reviewIssue && <Help tone="warning">{reviewIssue}</Help>}
             {review.reviewNote && <Help>{review.status === 'cancelled' ? 'Cancellation reason' : 'Correction requested'} · {review.reviewNote}</Help>}
             <p className="muted">
               Recorded by {review.recordedByName} · {review.status === 'approved'
@@ -700,7 +709,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
                   >
                     Return to clerk
                   </Button>
-                  <Button disabled={busy} onClick={() => void action('approve')}>
+                  <Button disabled={busy || !!reviewIssue} onClick={() => void action('approve')}>
                     Approve & lock
                   </Button>
                 </div>

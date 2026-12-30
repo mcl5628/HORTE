@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyAction, emptyState, availableRequisitionExpenses } from '../lib/domain';
-import { feedBalances, feedRegisterCsv } from '../lib/feed';
+import { feedBalances, feedRegisterCsv, feedForecast, feedPerformance, feedingBatches } from '../lib/feed';
 import { previousWeekDrafts } from '../lib/drafts';
 import { attentionVisible, buildAttention } from '../lib/attention';
 import type { Actor, Role } from '../lib/types';
@@ -10,7 +10,7 @@ const date = '2026-12-22', now = new Date(date + 'T07:00:00Z');
 const user = (role: Role): Actor => ({ id: role, name: role, roles: [role], email: role + '@example.test', today: date });
 const clerk = user('clerk'), manager = user('manager'), director = user('director');
 const bag = { group: 'poultry', product: 'Layers mash', unit: 'bag', kgPerBag: 50, quantity: 2, price: 90000 };
-const loose = { group: 'cattle', product: 'Silage', unit: 'kg', quantity: 12.345, price: 1100 };
+const loose = { group: 'poultry', product: 'Starter crumbs', unit: 'kg', quantity: 12.345, price: 1100 };
 const purchase = { date, kind: 'purchase', lines: [bag, loose], supplier: 'Mill', reference: 'A-12' };
 function store() {
   let state = emptyState();
@@ -181,7 +181,7 @@ test('feed review and correction alerts expire at Monday midnight, stock alerts 
 
 test('book-only items cannot be submitted or approved, and historical lines stay out of feed balances', () => {
   const { act, target, read, balances } = store();
-  for (const group of ['ingredient', 'medication', 'mixing']) {
+  for (const group of ['ingredient', 'medication', 'mixing', 'cattle']) {
     assert.throws(() => act(clerk, 'feed.save', { ...purchase, lines: [{ ...loose, group }] }), /feed group/);
   }
   act(clerk, 'feed.save', purchase);
@@ -204,9 +204,17 @@ test('invalid dates, quantities, weights, group, supplier and prices are rejecte
 });
 
 const mash = { group: 'poultry', product: 'Layers mash', quantity: 1.125, unit: 'kg' };
-const feeding = { kind: 'feeding', session: 'morning', date, lines: [mash] };
+const feeding = { kind: 'feeding', batchId: 'hens', session: 'morning', date, lines: [mash], explanation: 'Extra feed per field book' };
+const plan = { stage: 'layer', grams: 120, sessions: ['morning', 'afternoon', 'evening'], product: 'Layers mash', effectiveFrom: '2026-12-18' };
+const hens = {
+  id: 'hens', kind: 'register', product: 'birds', quantity: 30, date: '2026-12-18', note: '', status: 'approved',
+  profile: { species: 'birds', stage: 'layer', count: 30, code: 'H1', sex: 'Female', name: '', born: '', age: '', source: 'opening', breed: '' },
+  recordedBy: 'clerk', recordedName: 'Clerk', recordedAt: now.toISOString(),
+} as const;
 function stocked(lines: object[] = [bag, loose]) {
   const farm = store();
+  farm.read().livestockEntries!.push(hens);
+  farm.act(manager, 'feed.plan', plan);
   farm.act(clerk, 'feed.save', { kind: 'opening', date: '2026-12-19', lines });
   farm.act(manager, 'feed.approve', farm.target());
   return farm;
@@ -279,4 +287,80 @@ test('feeding validates sessions, products, units, dates, duplicate lines and pe
   assert.throws(() => act(clerk, 'feed.save', { ...feeding, lines: [loose] }), /Insufficient/);
   act(clerk, 'feed.save', feeding);
   assert.throws(() => act(clerk, 'feed.save', feeding), /already/);
+});
+
+test('poultry rations are manager-only, depend on the active batch and allow weekends', () => {
+  const { act, read, target } = store();
+  act(clerk, 'feed.save', purchase);
+  act(manager, 'feed.approve', target());
+  assert.throws(() => act(clerk, 'feed.plan', plan));
+  assert.throws(() => act(director, 'feed.plan', plan));
+  assert.throws(() => act(clerk, 'feed.save', feeding), /active poultry/);
+  read().livestockEntries!.push(hens);
+  assert.throws(() => act(clerk, 'feed.save', feeding), /ration/);
+  for (const p of [{stage:'milking'}, {grams:0}, {sessions:[]}, {sessions:['night']}, {sessions:['morning','morning']}])
+    assert.throws(() => act(manager, 'feed.plan', { ...plan, ...p }));
+  act(manager, 'feed.plan', { ...plan, sessions: ['morning', 'evening'] });
+  assert.throws(() => act(clerk,'feed.save',{...feeding, session:'afternoon'}), /scheduled/);
+  assert.throws(() => act(clerk,'feed.save',{...feeding, explanation:'', lines:[{...mash,quantity:1.801}]}), /excess/);
+  assert.throws(() => act(clerk,'feed.save',{...feeding, explanation:'', lines:[{...loose,quantity:1}]}), /change/);
+  act(clerk,'feed.save',{...feeding, expectedKg:50, birds:1000});
+  assert.equal(read().feedEntries!.at(-1)?.expectedKg, 1.8);
+  assert.equal(read().feedEntries!.at(-1)?.birds, 30);
+  assert.throws(() => act(manager,'feed.plan',{...plan,effectiveFrom:date}), /recorded/);
+  read().livestockEntries!.push({...hens,id:'second',profile:{...hens.profile, code:'H2'}});
+  assert.throws(() => act(clerk,'feed.save',{...feeding,lines:[loose]}), /already/);
+  act(clerk,'feed.save',{...feeding,batchId:'second'});
+  assert.equal(feedForecast(read(),date)[0].dailyKg, 7.2);
+  read().livestockEntries!.push({...hens,kind:'sale',id:'sold',profile:undefined,animalId:'second',quantity:10});
+  assert.throws(() => act(manager,'feed.approve',target()), /changed/);
+  assert.equal(feedForecast(read(),date)[0].dailyKg,6);
+  const sale = read().livestockEntries!.at(-1)!;
+  sale.status = 'pending';
+  assert.equal(feedForecast(read(),date)[0].dailyKg,6);
+  sale.status = 'rejected';
+  assert.equal(feedForecast(read(),date)[0].dailyKg,7.2);
+  sale.status = 'approved';
+  read().livestockEntries!.push({...hens,kind:'loss',id:'loss',profile:undefined,animalId:'second',quantity:20});
+  assert.throws(() => act(manager,'feed.approve',target()), /active poultry/);
+  assert.equal(feedingBatches(read(),date).length,1);
+  assert.ok(buildAttention(read(),clerk,now).some(i=>i.id.startsWith('feed-missed')));
+  const sunday = stocked();
+  sunday.act(clerk, 'feed.save', { ...feeding, date:'2026-12-20' });
+  sunday.act(manager, 'feed.approve', sunday.target());
+});
+test('weekly counts retain book and physical stock, require reasons and never add feed', () => {
+  const {act,read,target,balances} = stocked([bag]);
+  const count = { kind:'count',date,lines:[{ ...mash,quantity:97 }] };
+  assert.throws(()=>act(clerk,'feed.save',count),/Explain/);
+  act(clerk,'feed.save',{...count,explanation:'Three kilograms spilled'});
+  assert.equal(read().feedEntries!.at(-1)?.lines[0].bookKg,100);
+  assert.throws(()=>act(clerk,'feed.save',{...count,date:'2026-12-21'}),/already/);
+  act(manager,'feed.approve',target());
+  assert.equal(balances()[0].availableKg,100);
+  assert.equal(read().expenses.length,0);
+  const other = stocked([bag]);
+  other.act(clerk,'feed.save',{...count,explanation:'Mismatch'});
+  const pending = other.target();
+  other.act(clerk,'feed.save',feeding);
+  other.act(manager,'feed.approve',other.target());
+  assert.throws(()=>other.act(manager,'feed.approve',pending),/Stock changed/);
+});
+test('tray cost follows actual approved layer feed and unpriced opening lots are flagged', () => {
+  const {act,read,target} = store();
+  read().livestockEntries!.push(hens,{...hens,kind:'production',profile:undefined,id:'eggs',animalId:'hens',product:'eggs',quantity:45});
+  act(manager,'feed.plan',plan);
+  act(clerk,'feed.save',purchase);
+  act(manager,'feed.approve',target());
+  act(clerk,'feed.save',{...feeding,lines:[{...mash,quantity:1.5}]});
+  act(manager,'feed.approve',target());
+  const report = feedPerformance(read(),hens.date,date);
+  assert.deepEqual(report.batches,[{label:'H1',expected:1.2,actual:1.5,eggs:45}]);
+  assert.equal(report.perTray,1800);
+  assert.equal(report.cost,2700);
+  assert.equal(report.variance,0.3);
+  const other = stocked();
+  other.act(clerk,'feed.save',feeding);
+  other.act(manager,'feed.approve',other.target());
+  assert.equal(feedPerformance(other.read(),date,date).cost,undefined);
 });

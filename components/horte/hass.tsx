@@ -1,4 +1,5 @@
 'use client';
+import { inputAttendanceIssue } from '@/lib/tea-inputs';
 import { InputPicker } from './input-picker';
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -134,6 +135,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
   }
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (useIssue) return;
     if (!canEdit || busy || !editor) return;
     const original = editor === 'new' ? null : editor;
     const payload = {
@@ -218,6 +220,10 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
         ]),
     ]);
   }
+  const todayIssue = canEdit ? inputAttendanceIssue(state, 'hass', today) : '';
+  const useIssue = editor && form.kind === 'input' ? inputAttendanceIssue(state, 'hass', form.date) : '';
+  const reviewIssue = review?.kind === 'input' && review.status === 'pending'
+    ? inputAttendanceIssue(state, 'hass', review.date) : '';
   const editing = editor && editor !== 'new' ? editor : null;
   const earlierWeek = editing && editing.date < mondayOf(today) ? mondayOf(editing.date) : undefined;
   const selectedInputs = HASS_INPUT_UNITS.filter((u) => report.inputTotals[u] > 0);
@@ -274,13 +280,14 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
             <span className="muted">Separate input and harvest records</span>
           </div>
           <div className="heading-actions" style={{ flexWrap: 'wrap' }}>
-            <Button type="button" variant="secondary" disabled={!canEdit || busy} onClick={() => open('input')}>
+            <Button type="button" variant="secondary" disabled={!canEdit || busy || !!todayIssue} onClick={() => open('input')}>
               <PackagePlus size={17} /> Add farm input
             </Button>
             <Button type="button" variant="secondary" disabled={!canEdit || busy} onClick={() => open('harvest')}>
               <Sprout size={17} /> Add harvest
             </Button>
           </div>
+          {todayIssue && <Help tone="warning">{todayIssue} For an earlier date, use Store.</Help>}
           <Help>
             Choose products assigned to Hass in Store. Manager approval deducts the quantity from shared stock.
             Harvests are recorded separately.
@@ -498,12 +505,13 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
         wide
       >
         <form className="stack" onSubmit={save}>
+          {useIssue && <Help tone="warning">{useIssue}</Help>}
           <div className="form-grid">
             <Field label="Activity">
               <Select
                 disabled={!!editing}
                 value={form.kind}
-                onChange={(e) => setForm(newForm(e.target.value as HassEntry['kind'], today))}
+                onChange={(e) => setForm(newForm(e.target.value as HassEntry['kind'], form.date))}
               >
                 <option value="input">Farm input</option>
                 <option value="harvest">Avocado harvest</option>
@@ -668,7 +676,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
             <Button type="button" variant="secondary" onClick={() => setEditor(null)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={busy || !canEdit}>
+            <Button type="submit" disabled={busy || !canEdit || !!useIssue}>
               Save for manager approval
             </Button>
           </div>
@@ -773,6 +781,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
                 <strong>Notes:</strong> {review.notes}
               </p>
             )}
+            {reviewIssue && <Help tone="warning">{reviewIssue}</Help>}
             {review.reviewNote && <Help>{review.status === 'cancelled' ? 'Cancellation reason' : 'Correction requested'} · {review.reviewNote}</Help>}
             <p className="muted">
               Recorded by {review.recordedByName}
@@ -806,7 +815,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
                       >
                         Return to clerk
                       </Button>
-                      <Button disabled={busy} onClick={() => void reviewAction('approve')}>
+                      <Button disabled={busy || !!reviewIssue} onClick={() => void reviewAction('approve')}>
                         <CheckCircle2 size={16} /> Approve & lock
                       </Button>
                     </>

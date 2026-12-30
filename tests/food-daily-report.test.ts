@@ -79,7 +79,9 @@ test('food reminders and weekly comparisons follow submission and approval', () 
   const report=pending.foodDailyReports![0];
   const approved=act(pending,'foodReport.approve',{id:report.id,expectedVersion:report.version},manager);
   assert.equal(foodComparison(approved,WEEK,DAY).rows.find(row=>row.item==='posho')?.difference,.5);
-  assert.ok(buildAttention(approved,director,TIME).some(item=>item.id==='food-excess:'+report.id));
+  const excess = buildAttention(approved,director,TIME).find(item=>item.id==='food-excess:'+report.id);
+  assert.equal(excess?.view, 'inputs');
+  assert.deepEqual(excess?.target, {storeSection:'foods',recordId:report.id,date:report.date});
   assert.ok(!missing(approved));
 });
 

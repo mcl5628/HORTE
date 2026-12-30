@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { withFieldWorkers } from './input-attendance';
 import assert from 'node:assert/strict';
 import { applyAction, emptyState } from '../lib/domain';
 import { estateStock } from '../lib/tea-inputs';
@@ -12,6 +13,7 @@ const manager: Actor = { id:'coffee-manager', email:'manager@horte.test',name:'M
 const director: Actor = { id:'director',email:'director@horte.test',name:'Director',roles:['director'],today:'2026-12-12' };
 const act = (state:EstateState,type:string,payload:Record<string,unknown>,actor=clerk)=>applyAction(state,{type,payload},actor,NOW);
 function stock(state=emptyState(),product='Fertilizer',unit='kg') {
+  withFieldWorkers(state, 'coffee', '2026-12-11');
   state = act(state,'teaInput.save',{kind:'opening', date:'2026-12-01',category:'Fertilizer',product,unit,quantity:150,fields:['coffee'],reference:'OPEN'});
   const {id,version}=state.teaInputEntries!.at(-1)!;
   return act(state,'teaInput.approve',{id,version},manager);

@@ -1,9 +1,9 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
-import { LayoutDashboard, NotebookPen, Truck, UsersRound, Wallet, Banknote, ReceiptText, Sprout, ChartNoAxesCombined, History, Settings2, Leaf, Coffee, Menu, X, ChevronRight, ChevronLeft, CalendarDays, RefreshCw, Plus, CheckCircle2, AlertCircle, LoaderCircle, ArrowUpRight, ShieldCheck, CookingPot, Archive, Warehouse, FlaskConical } from 'lucide-react';
+import { LayoutDashboard, NotebookPen, Truck, UsersRound, Wallet, Banknote, ReceiptText, Sprout, ChartNoAxesCombined, History, Settings2, Leaf, Coffee, Menu, X, ChevronRight, ChevronLeft, CalendarDays, RefreshCw, Plus, CheckCircle2, AlertCircle, LoaderCircle, ArrowUpRight, ShieldCheck, Archive, Warehouse, FlaskConical } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import type { EstateState, Actor, Action, PageProps, Team } from '@/lib/types';
+import type { EstateState, Actor, Action, PageProps, StoreSection, Team } from '@/lib/types';
 import { TEAMS, TEAM_LABELS } from '@/lib/types';
 import { addDays, currency, money, number, todayKampala, mondayOf, weekLabel, prettyDate, hasRole } from '@/lib/format';
 import { emptyState, calculatePayroll, calculateCash, getWeek, deliveryFieldKg, receiptFactoryShares, plannedPaymentDate } from '@/lib/domain';
@@ -16,7 +16,6 @@ import { newId } from '@/lib/id';
 import { LocalAuth } from './local-auth';
 import { RegisterPage, TeaPage } from './operations';
 import { DailyAttendancePage } from './daily-attendance';
-import { Foods } from './foods';
 import { CoffeePage } from './coffee';
 import { HassPage } from './hass';
 import { LivestockPage } from './livestock';
@@ -49,7 +48,6 @@ const nav = [
   { id: 'tea-inputs', label: 'Tea operations', icon: FlaskConical },
   { id: 'workers', label: 'People & attendance', icon: UsersRound },
   { id: 'inputs', label: 'Store', icon: Warehouse },
-  { id: 'foods', label: 'Foods', icon: CookingPot },
   { id: 'coffee', label: 'Coffee', icon: Coffee },
   { id: 'hass', label: 'Hass operations', icon: Sprout },
   { id: 'livestock', label: 'Livestock', icon: Egg },
@@ -167,20 +165,24 @@ function Workspace({ onExpire }: { onExpire: () => void }) {
   const [view,setView]=useState('overview'); const [registerTeam,setRegisterTeam]=useState<Team|'staff'|undefined>(); const [payrollTab,setPayrollTab]=useState<'transfers'|'reconciliation'|'forecast'|'weekly'|'payments'|'cash'>('forecast'); const [weekStart,setWeek]=useState(mondayOf(todayKampala())); const [selectedDate,setSelectedDate]=useState(todayKampala());
   const [loading,setLoading]=useState(true); const [busy,setBusy]=useState(false); const busyRef=useRef(false); const revision=useRef(0); const [error,setError]=useState(''); const [errorStatus,setErrorStatus]=useState(0);
   const [menu,setMenu]=useState(false);const [isMobile,setIsMobile]=useState(false);const [serverReachable,setServerReachable]=useState(true);const [help,setHelp]=useState(false);const [epoch,setEpoch]=useState(0);
+  const [storeSection, setStoreSection] = useState<StoreSection>('crops');
   const [recordTarget,setRecordTarget]=useState<{recordId?:string;weekStart?:string}>({});
   const [sidebarAttention,setSidebarAttention]=useState<SidebarAttentionSummary|null>(null);
   const [toasts,setToasts]=useState<{id:string;text:string;kind:string}[]>([]); const requestNumber=useRef(0);
   function notify(text:string,kind:'success'|'error'='success'){const id=newId();setToasts(v=>[...v.slice(-2),{id,text,kind}]);setTimeout(()=>setToasts(v=>v.filter(t=>t.id!==id)),6500);}
   function snapshot(data:EstateState,user?:Actor,rev?:number){stateRef.current=data;setState(data);if(user){actorRef.current=user;setActor(user);}if(rev!==undefined)revision.current=rev;}
-  function navigate(next:string){
+  function navigate(next:string, section:StoreSection='crops'){
     // A deliberate visit to an earlier draft must not leave the working register
     // on an old week after the user returns to ordinary navigation.
     const today=todayKampala();
     if(!hasRole(actor,'director') && recordTarget.weekStart && recordTarget.weekStart<mondayOf(today) && weekStart===recordTarget.weekStart){
       setWeek(mondayOf(today));setSelectedDate(today);setRegisterTeam(undefined);setPayrollTab('forecast');setEpoch(value=>value+1);
     }
+    setStoreSection(section);
     setRecordTarget({});setView(next);setMenu(false);
     const url=new URL(window.location.href);url.searchParams.set('view',next);
+    if (next === 'inputs' && section !== 'crops') url.searchParams.set('section', section);
+    else url.searchParams.delete('section');
     window.history.replaceState({},'',url.pathname+url.search);window.scrollTo({top:0,behavior:'smooth'});
   }
   function selectWeek(value:string){const week=mondayOf(value);setWeek(week);const today=todayKampala();setSelectedDate(today>=week&&today<=addDays(week,5)?today:week>today?week:addDays(week,5));}
@@ -204,7 +206,7 @@ function Workspace({ onExpire }: { onExpire: () => void }) {
   }
   function openAttention(next:string, target?:AttentionTarget) {
     if(busyRef.current||!nav.some(item=>item.id===next))return;
-    navigate(next);
+    navigate(next, target?.storeSection ?? (target?.recordId?.startsWith('feed_') ? 'feeds' : 'crops'));
     if(target?.weekStart)selectWeek(target.weekStart);
     if(target?.date)setSelectedDate(target.date);
     if(target?.registerSection)setRegisterTeam(target.registerSection);
@@ -242,7 +244,16 @@ function Workspace({ onExpire }: { onExpire: () => void }) {
     media.addEventListener('change',update);
     const url=new URL(window.location.href);
     const initialView=url.searchParams.get('view');
-    if(initialView&&nav.some(n=>n.id===initialView))setView(initialView);
+    if (initialView === 'foods') {
+      url.searchParams.set('view', 'inputs');
+      url.searchParams.set('section', 'foods');
+      window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+    }
+    if (initialView === 'inputs' || initialView === 'foods') {
+      const section = url.searchParams.get('section');
+      setStoreSection(section === 'foods' || section === 'feeds' ? section : 'crops');
+      setView('inputs');
+    } else if(initialView && nav.some(n=>n.id===initialView)) setView(initialView);
     // Old browser-only demo data must never become the active estate workspace.
     // Removing only these known demo keys does not touch SQLite estate records.
     try {localStorage.removeItem('horte-demo-workspace-v1');localStorage.removeItem('horte-workspace');}catch{}
@@ -334,7 +345,7 @@ function Workspace({ onExpire }: { onExpire: () => void }) {
   const props:PageProps={state,actor,dispatch,busy,weekStart,setWeekStart:selectWeek,selectedDate,setSelectedDate,notify,recordId:recordTarget.recordId,initialRecordWeek:recordTarget.weekStart};
   let page=<Overview {...props} navigate={navigate} onNavigate={openAttention}/>;
   if(view==='calendar')page=<WorkCalendarPage key={weekStart} {...props} picker={<WeeklyPicker week={weekStart} onChange={selectWeek}/>}/>;
-  if(view==='analytics')page=<AnalyticsPage {...props}/>;if(view==='drafts')page=<DraftsPage {...props} onNavigate={openAttention}/>;if(view==='foods')page=<Foods {...props}/>;if(view==='coffee')page=<CoffeePage {...props}/>;if(view==='livestock')page=<LivestockPage {...props}/>;if(view==='hass')page=<HassPage {...props}/>;if(view==='inputs')page=<StorePage key={recordTarget.recordId ?? "store"} {...props}/>;if(view==='tea-inputs')page=<TeaInputsPage key="tea" {...props}/>;if(view==='workers')page=<DailyAttendancePage {...props}/>;if(view==='recruitment')page=<RecruitmentPage {...props} openRegister={team=>{setRegisterTeam(team);navigate('register');}}/>;if(view==='register')page=<RegisterPage {...props} initialTeam={registerTeam}/>;if(view==='tea')page=<TeaPage {...props}/>;if(view==='payroll')page=<PayrollPage {...props} initialTab={payrollTab}/>;if(view==='rates')page=<RatesPage {...props}/>;if(view==='expenses')page=<ExpensesPage {...props}/>;if(view==='production')page=<ProductionPage {...props}/>;if(view==='reports')page=<ReportsPage key={actor.id} />;if(view==='audit')page=<AuditPage {...props}/>;if(view==='settings')page=<SettingsPage {...props} onNavigate={openAttention} onCredentialsChanged={()=>fetchLive(false)}/>;
+  if(view==='analytics')page=<AnalyticsPage {...props}/>;if(view==='drafts')page=<DraftsPage {...props} onNavigate={openAttention}/>;if(view==='coffee')page=<CoffeePage {...props}/>;if(view==='livestock')page=<LivestockPage {...props}/>;if(view==='hass')page=<HassPage {...props}/>;if(view==='inputs')page=<StorePage key={recordTarget.recordId ?? "store"} {...props} section={storeSection} onSectionChange={section=>navigate('inputs',section)}/>;if(view==='tea-inputs')page=<TeaInputsPage key="tea" {...props}/>;if(view==='workers')page=<DailyAttendancePage {...props}/>;if(view==='recruitment')page=<RecruitmentPage {...props} openRegister={team=>{setRegisterTeam(team);navigate('register');}}/>;if(view==='register')page=<RegisterPage {...props} initialTeam={registerTeam}/>;if(view==='tea')page=<TeaPage {...props}/>;if(view==='payroll')page=<PayrollPage {...props} initialTab={payrollTab}/>;if(view==='rates')page=<RatesPage {...props}/>;if(view==='expenses')page=<ExpensesPage {...props}/>;if(view==='production')page=<ProductionPage {...props}/>;if(view==='reports')page=<ReportsPage key={actor.id} />;if(view==='audit')page=<AuditPage {...props}/>;if(view==='settings')page=<SettingsPage {...props} onNavigate={openAttention} onCredentialsChanged={()=>fetchLive(false)}/>;
   if (view === 'receipt-book' && hasRole(actor,'director','manager','clerk')) page = <ReceiptBook state={state} dispatch={dispatch}/>;
   const content = loading ? (
     <div className="loading-screen"><LoaderCircle size={28} className="spin"/><strong>Opening your estate</strong><span>Bringing your records together…</span></div>

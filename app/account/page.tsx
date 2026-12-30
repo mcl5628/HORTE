@@ -97,12 +97,13 @@ export default function AccountPage() {
           'Ask the estate director to reset your local password in Estate settings. Email links work only on the online estate site.'}</Help>
       </>}
       {mode === 'online' && <>
-        <h1>{message ? 'HORTE account' : ticket?.type === 'invite' ? 'Accept your invitation' : 'Reset password'}</h1>
+        <h1>{message ? 'HORTE account' : ticket?.type === 'invite' ? 'Accept your invitation' : 'Director password recovery'}</h1>
+        {!message && !ticket && <p>Managers and clerks should ask the director for a new temporary HORTE password.</p>}
         {message ? <Help>{message}</Help> : <form key={formKey} className="stack" onSubmit={submit}>
           {ticket ? <>
             <Field label="Create a personal password" hint="Use 10–256 characters."><Input type="password" autoComplete="new-password" minLength={10} maxLength={256} name="password" required/></Field>
             <Field label="Confirm password"><Input type="password" autoComplete="new-password" name="confirm" required/></Field>
-          </> : <Field label="Estate account email"><Input type="email" required name="email" autoComplete="email"/></Field>}
+          </> : <Field label="Director’s email"><Input type="email" required name="email" autoComplete="email"/></Field>}
           {error && <div role="alert">{error}</div>}
           <Submit busy={busy}>{ticket ? 'Save password' : 'Send reset link'}</Submit>
           {error && ticket && <button type="button" className="link-button" onClick={()=>{ setTicket(null);setError(''); }}>Request a fresh reset link</button>}

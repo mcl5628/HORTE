@@ -32,7 +32,8 @@ export async function recordOnlineFile(file: OnlineFile) {
 const allowed = `(s.owner_id = $1 or exists (
   select 1 from horte.estate_records m where m.collection = 'members' and m.record_id = $2
     and (m.data_json::jsonb->>'active') = 'true'
-    and coalesce(m.data_json::jsonb->>'authUserId', $1) = $1
+    and coalesce(m.data_json::jsonb->>'loginId',m.data_json::jsonb->>'authUserId', $1) = $1
+    and not (m.data_json::jsonb ?| array['temporaryUntil','changingSince'])
     and (m.data_json::jsonb->'roles') in ('["manager"]'::jsonb, '["clerk"]'::jsonb)
     and not exists (select 1 from horte.estate_records other
       where other.collection='members' and other.record_id <> m.record_id
@@ -48,6 +49,33 @@ export async function checkOnlineAccess(user: AuthUser) {
     where m.collection='members' and m.record_id=$2 and (m.data_json::jsonb->>'accessSince')::bigint > $3))`,
     [user.id, user.email,user.signedInAt ?? Date.now()]);
   if (!rows.length) throw new ApiError('This account has no active estate role. Contact the director.', 403);
+}
+
+export async function loginSeat(email: string) {
+  const [row] = await query<{data_json:string}>(
+    "select data_json from horte.estate_records where collection='members' and record_id=$1", [email]);
+  return row ? JSON.parse(row.data_json) as import('./types').Member : undefined;
+}
+
+export async function seatsSnapshot() {
+  const rows = await query<{revision:number;owner_id:string;data_json:string|null; linked:string|null}>(`
+    select s.revision,s.owner_id,m.data_json,a.data_json::jsonb->>'userId' as linked
+    from horte.estate_state s left join horte.estate_records m on m.collection='members'
+    left join horte.estate_records a on a.collection='__account' and a.record_id=m.record_id
+    where s.id='horte'`, []);
+  if (!rows.length) throw new ApiError('Account settings unavailable.',503);
+  const seats = rows.flatMap(row => row.data_json ? [{
+    member: JSON.parse(row.data_json) as import('./types').Member, linked:row.linked,
+  }] : []);
+  return { owner:rows[0].owner_id, revision:rows[0].revision, seats };
+}
+
+export async function isDirectorLogin(email: string, userId?: string) {
+  const rows = await query(`select 1 from horte.estate_state s where s.id='horte' and
+    (case when $2::text is not null then s.owner_id=$2 else exists (
+      select 1 from horte.estate_records where collection='__account' and record_id=$1
+      and data_json::jsonb->>'userId'=s.owner_id) end)`, [email, userId ?? null]);
+  return rows.length === 1;
 }
 
 // Sign-ins have their own small history so they do not invalidate an estate

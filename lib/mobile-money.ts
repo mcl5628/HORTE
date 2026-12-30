@@ -55,12 +55,12 @@ export function receivingManagers(state: EstateState) {
 // ID on the membership record, the email used at submission.
 export function activeRecipient(state: EstateState, id?: string, email?: string) {
   return receivingManagers(state).find(m => m.authUserId === id && !!id ||
-    (!m.authUserId || id === email) && !!email && m.email.toLowerCase() === email.toLowerCase());
+    !m.assignedAt && (!m.authUserId || id === email) && !!email && m.email.toLowerCase() === email.toLowerCase());
 }
 
 export function receivesTransfer(t: MobileTransfer, actor: Actor) {
   return actor.roles.includes('manager') && actor.id !== t.sentBy &&
-    (t.managerId === actor.id || (!!t.managerEmail && t.managerId === t.managerEmail && t.managerEmail === actor.email.toLowerCase()));
+    (t.managerId === actor.id || (!actor.managed && !!t.managerEmail && t.managerId === t.managerEmail && t.managerEmail === actor.email.toLowerCase()));
 }
 
 export function transferStatus(t: MobileTransfer) {

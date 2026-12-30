@@ -32,8 +32,9 @@ export function suspensionWarnings(state: EstateState, member: Member): Suspensi
   if (!member.roles.includes('manager')) return [];
   const warnings: SuspensionWarning[] = [];
   const email = member.email.toLowerCase();
-  const assigned = (id?: string, address?: string) =>
-    activeRecipient(state, id, address)?.email.toLowerCase() === email;
+  const assigned = (id?: string, address?: string) => member.assignedAt
+    ? !!id && id === member.authUserId
+    : activeRecipient(state, id, address)?.email.toLowerCase() === email;
   for (const week of state.weeks) {
     const weekStart = week.weekStart;
     const wages = mobileWages(state, week);
@@ -75,10 +76,10 @@ export function suspensionWarnings(state: EstateState, member: Member): Suspensi
   }
 
   const entries = state.livestockEntries ?? [];
-  const holderIds = new Set([email]);
+  const holderIds = new Set<string>(member.assignedAt ? [] : [email]);
   if (member.authUserId) holderIds.add(member.authUserId);
   for (const entry of entries) {
-    if (entry.status === 'approved' && entry.managerId === email && entry.reviewedBy) holderIds.add(entry.reviewedBy);
+    if (!member.assignedAt && entry.status === 'approved' && entry.managerId === email && entry.reviewedBy) holderIds.add(entry.reviewedBy);
   }
   const {holders} = livestockSummary(entries);
   for (const id of holderIds) {

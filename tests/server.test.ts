@@ -170,7 +170,12 @@ test('feed and its single approved supplier expense survive reopening together',
   const approve = { type: 'feed.approve', payload: { id, expectedVersion: version } };
   assert.equal((await save(manager, approve, db.revision())).status, 200);
   assert.equal((await save(manager, approve, db.revision())).status, 400);
-  const feeding = await save(clerk, { type: 'feed.save', payload: { kind: 'feeding', date, session: 'morning',
+  db.seed('livestockEntries','chicks',{id:'chicks',date,status:'approved',kind:'register',product:'birds',
+    profile:{code:'C1',species:'birds',stage:'chick',count:50,name:''},quantity:50});
+  const planned = await save(manager, {type:'feed.plan',payload:{stage:'chick',effectiveFrom:date,grams:25,
+    product:'Chick mash',sessions:['morning']}},db.revision());
+  assert.equal(planned.status,200,planned.body.error);
+  const feeding = await save(clerk, { type: 'feed.save', payload: { kind: 'feeding', batchId:'chicks', date, session: 'morning',
     lines: [{ group: 'poultry', product: 'Chick mash', unit: 'kg', quantity: 1.25 }] } }, db.revision());
   assert.equal(feeding.status, 200);
   const issue = feeding.body.state.feedEntries!.find(e => e.kind === 'feeding')!;
@@ -180,6 +185,8 @@ test('feed and its single approved supplier expense survive reopening together',
   const entry = state.feedEntries!.find(e => e.id === id)!;
   assert.equal(state.feedEntries!.find(e => e.id === issue.id)?.status, 'approved');
   assert.equal(state.feedEntries!.find(e => e.id === issue.id)?.session, 'morning');
+  assert.equal(state.feedPlans![0].grams,25);
+  assert.equal(state.feedEntries!.find(e => e.id === issue.id)?.expectedKg,1.25);
   assert.equal(entry.reviewedBy, manager.id);
   assert.equal(entry.lines[0].kg, 50);
   assert.deepEqual(state.expenses.filter(e => e.id === entry.expenseId).map(e => e.amount), [170000]);
@@ -1357,7 +1364,7 @@ test('attention endpoint is private, read-only and reflects food tasks for the c
   const created = await save(clerk,{type:'food.save',payload:foodPayload({date:today})},db.revision());
   assert.equal(created.status,200);
   const entry = created.body.state.foodEntries![0];
-  type AttentionResponse = {actorId:string;serverNow:string;items:{id:string;count:number;title:string;view:string}[]};
+  type AttentionResponse = {actorId:string;serverNow:string;items:{id:string;count:number;title:string;view:string;target?:{storeSection?:string}}[]};
   const revision = db.revision(), auditCount = db.rowCount('audit_log');
   const managerAlerts = await result<AttentionResponse>(await attentionGET(request(manager)));
   assert.equal(managerAlerts.status,200);
@@ -1365,7 +1372,9 @@ test('attention endpoint is private, read-only and reflects food tasks for the c
   assert.equal(managerAlerts.body.actorId,manager.id);
   assert.ok(Number.isFinite(Date.parse(managerAlerts.body.serverNow)));
   assert.equal(managerAlerts.body.items.find(item=>item.id==='food-approval')?.count,1);
-  assert.equal(managerAlerts.body.items.find(item=>item.id==='food-approval')?.view,'foods');
+  const foodAlert = managerAlerts.body.items.find(item=>item.id==='food-approval');
+  assert.equal(foodAlert?.view,'inputs');
+  assert.equal(foodAlert?.target?.storeSection,'foods');
   assert.equal(db.revision(),revision); assert.equal(db.rowCount('audit_log'),auditCount);
   const clerkAlerts = await result<AttentionResponse>(await attentionGET(request(clerk)));
   assert.equal(clerkAlerts.body.items.some(item=>item.id==='food-approval'),false);
@@ -1673,6 +1682,12 @@ test('authenticated Hass operations persist to SQLite and preserve independent a
   assert.equal(Number(getDatabase().sqlite.prepare("SELECT COUNT(*) AS count FROM estate_records WHERE collection = 'hassEntries'").get()?.count), 1);
 });
 
+function seedFieldAttendance(db: Awaited<ReturnType<typeof fixture>>, date: string, team: 'tea_casuals' | 'coffee' | 'hass') {
+  const id = 'field-' + team;
+  db.seed('people', id, { id, workerNo: id, name: team, kind: 'casual', team, active: true });
+  db.seed('attendance', id, { id, personId: id, date, team, status: 'present', source: 'Weekly casual register' });
+}
+
 test('authenticated tea chemical/fertilizer ledger persists to SQLite and enforces stock approvals', async t => {
   const db = await fixture(t);
   const start = await read(clerk);
@@ -1694,6 +1709,11 @@ test('authenticated tea chemical/fertilizer ledger persists to SQLite and enforc
   assert.equal(approved.body.state.teaInputEntries![0].status,'approved');
   assert.equal((await save(clerk,{type:'teaInput.save',payload:{...opening,id:item.id,version:approved.body.state.teaInputEntries![0].version}},approved.body.revision)).status,400);
   const usage={kind:'application',date,category:'Chemical',product:'Tea Spray Product',unit:'litres',quantity:3.5,block:'Tea Block North',reference:'FIELD-003',areaAcres:1.5,applicationMethod:'Foliar spray'};
+  const blocked = await save(clerk,{type:'teaInput.save',payload:usage}, approved.body.revision);
+  assert.equal(blocked.status, 400);
+  assert.match(blocked.body.error || '', /casual worker/);
+  assert.equal(db.rowCount('estate_records','teaInputEntries'),1);
+  seedFieldAttendance(db, date, 'tea_casuals');
   const pending=await save(clerk,{type:'teaInput.save',payload:usage}, approved.body.revision);
   assert.equal(pending.status,200,pending.body.error);
   const usageEntry=pending.body.state.teaInputEntries![1];
@@ -1736,6 +1756,7 @@ test('shared store survives SQLite reopen, one deduction per crop approval and r
   const item = added.body.state.teaInputEntries![0];
   let latest = await save(manager,{type:'teaInput.approve',payload:{id:item.id,version:item.version}},added.body.revision);
   for (const crop of ['coffee','hass'] as const) {
+    seedFieldAttendance(db, date, crop);
     const payload = {...shared,kind:'input',quantity:3,block:'North',item:'Mulch',inputCategory:'Other',reference:crop};
     const pending=await save(clerk,{type:crop+'.save',payload},latest.body.revision);
     assert.equal(pending.status,200,pending.body.error);

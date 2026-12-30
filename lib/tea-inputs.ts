@@ -3,6 +3,7 @@ import { todayKampala } from './format';
 import { assertWorkDate } from './work-calendar';
 import { assertPreviousDraftWeek } from './work-weeks';
 import { transactionKey } from './mobile-money';
+import { CROP_LABELS } from './types';
 import type { Action, Actor, EstateState, TeaInputEntry, Crop, CoffeeEntry, HassEntry } from './types';
 
 export const TEA_INPUT_CATEGORIES = [
@@ -126,6 +127,27 @@ export interface TeaStockBalance {
 }
 
 export const INPUT_FIELDS = ['tea', 'coffee', 'hass'] as const;
+
+export function staffedInputFields(state: EstateState, date: string): Crop[] {
+  // Attendance preserves the team worked on that date, including past work weeks.
+  const present = new Map(state.attendance
+    .filter(row => row.date === date && row.status === 'present')
+    .map(row => [row.personId, row.team]));
+  const fields = new Set<Crop>();
+  for (const person of state.people) {
+    const team = present.get(person.id);
+    if (person.kind !== 'casual' || !team || team === 'tea_pluckers') continue;
+    fields.add(team === 'tea_casuals' ? 'tea' : team);
+  }
+  return INPUT_FIELDS.filter(field => fields.has(field));
+}
+
+export function inputAttendanceIssue(state: EstateState, field: Crop, date: string) {
+  if (!date) return 'Choose an application date.';
+  if (staffedInputFields(state, date).includes(field)) return '';
+  return `No ${field === 'tea' ? 'tea shamba' : CROP_LABELS[field]} casual worker is marked present on ${date}. Check the daily register before recording input use.`;
+}
+
 function readFields(value: unknown): Crop[] {
   if (!Array.isArray(value) || !value.length || value.some((x) => !INPUT_FIELDS.includes(x)))
     fail('Choose at least one valid field for this product.');
@@ -225,8 +247,10 @@ export function availableInputs(state: EstateState, field: Crop, date: string) {
   return stock.map((s) => ({ ...s, available: running.get(s.key)!.available }));
 }
 
-export function assertStockAvailable(state: EstateState, candidate: TeaInputEntry) {
+export function assertInputUseAllowed(state: EstateState, candidate: TeaInputEntry) {
   const field = candidate.field || 'tea';
+  const issue = inputAttendanceIssue(state, field, candidate.date);
+  if (issue) fail(issue);
   const item = availableInputs(state, field, candidate.date).find((s) => s.key === teaStockKey(candidate));
   if (!item || item.available < candidate.quantity)
     fail(
@@ -386,7 +410,7 @@ export function applyTeaInputAction(
     };
     if (kind === 'application') {
       if (payload.field && payload.field !== 'tea') fail('Save this application through its own crop activity.');
-      assertStockAvailable(state, stored);
+      assertInputUseAllowed(state, stored);
       const matches = matchingTeaApplications(entries, stored, existing?.id);
       if (needsRepeatReason(matches, existing, stored)) {
         stored.repeatReason = asText(payload.repeatReason ?? '', 'Reason for repeating this tea application', true, 500);
@@ -405,7 +429,7 @@ export function applyTeaInputAction(
     let repeatConfirmed = false;
     if (existing.kind === 'application') {
       assertWorkDate(state, existing.date);
-      assertStockAvailable(state, existing);
+      assertInputUseAllowed(state, existing);
       const matches = matchingTeaApplications(entries, existing, existing.id);
       if (!existing.repeatReason && needsRepeatReason(matches, existing))
         fail('Matching tea applications need an explanation. Return one to the clerk for correction.');

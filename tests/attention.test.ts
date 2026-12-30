@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { attentionCountdown, attentionVisible, buildAttention, buildApprovedBalances, floatingAttention, notificationState, type AttentionItem } from '../lib/attention';
+import { attentionFeatureCounts, attentionCountdown, attentionVisible, buildAttention, buildApprovedBalances, floatingAttention, notificationState, type AttentionItem } from '../lib/attention';
 import { previousWeekDrafts } from '../lib/drafts';
 import { emptyState, getWeek } from '../lib/domain';
 import type { Actor, EstateState, FoodEntry, PayRequisition, PayrollRow } from '../lib/types';
@@ -151,6 +151,17 @@ test('grouped alerts flag new invoices even when the number awaiting approval st
   const reviewed = notificationState(replacement, next.seen, 'current');
   assert.equal(notificationState(replacement, reviewed.seen).unread.size, 0);
   assert.deepEqual([...notificationState(pending('A', 'C'), reviewed.seen).unread], ['current']);
+});
+
+test('food alerts open Store at Foods and contribute to the Store notification count', () => {
+  const state = emptyState();
+  state.foodEntries = [food({status:'approved', quantityKg:0,kind:'opening'}),food({id:'review'})];
+  const items = alerts(state, manager).filter(item => item.id.startsWith('food-'));
+  assert.ok(items.some(item => item.id === 'food-empty:beans'));
+  assert.ok(items.some(item => item.id === 'food-approval'));
+  assert.ok(items.every(item => item.view === 'inputs' && item.target?.storeSection === 'foods'));
+  const counts = attentionFeatureCounts(items,0,[],instant('2026-12-09','12:00:00').getTime()).counts;
+  assert.deepEqual(counts,{inputs:items.reduce((total,item)=>total+item.count,0)});
 });
 
 test('food and expense reminders require the right role and independent approval identity', () => {

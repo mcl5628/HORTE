@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { withFieldWorkers } from './input-attendance';
 import assert from 'node:assert/strict';
 import { applyAction, emptyState } from '../lib/domain';
 import { buildAttention } from '../lib/attention';
@@ -44,9 +45,44 @@ const approve = (s: EstateState, src = 'teaInput', idx = -1) => {
   )!.at(idx)!;
   return act(s, src + '.approve', { id, version }, manager);
 };
-const store = (fields: Crop[] = ['coffee', 'tea', 'hass']) =>
-  approve(act(emptyState(), 'teaInput.save', { ...opening, fields }));
+const store = (fields: Crop[] = ['coffee', 'tea', 'hass']) => {
+  const state = approve(act(emptyState(), 'teaInput.save', { ...opening, fields }));
+  for (const team of ['coffee', 'tea_casuals', 'hass'] as const)
+    withFieldWorkers(state, team, use.date, '2026-12-11');
+  return state;
+};
 const left = (s: EstateState) => estateStock(s, day)[0].balance;
+
+for (const team of ['tea_casuals', 'coffee', 'hass'] as const) {
+  test(`${team} input use needs a present casual on the work date at save and approval`, () => {
+    const src = team === 'tea_casuals' ? 'teaInput' : team;
+    const payload = src === 'teaInput'
+      ? { ...opening, kind: 'application', date: use.date, block: use.block, quantity: use.quantity }
+      : use;
+    const state = store();
+    const mark = state.attendance.find(a => a.date === use.date && a.team === team)!;
+    const worker = state.people.find(p => p.id === mark.personId)!;
+    mark.status = 'no_work';
+    // Other fields and the same worker on a different date cannot qualify.
+    assert.throws(() => act(state, src + '.save', payload), /casual worker/);
+    mark.status = 'present';
+    worker.kind = 'staff';
+    assert.throws(() => act(state, src + '.save', payload), /casual worker/);
+    worker.kind = 'casual';
+    mark.team = 'tea_pluckers';
+    assert.throws(() => act(state, src + '.save', payload), /casual worker/);
+    mark.team = team;
+    const pending = act(state, src + '.save', payload);
+    const { id, version } = pending[`${src}Entries` as const]!.at(-1)!;
+    pending.attendance = [];
+    assert.throws(() => act(pending, src + '.save', { ...payload, id, version }), /casual worker/);
+    assert.throws(() => approve(pending, src), /casual worker/);
+    assert.equal(left(pending), 50);
+    assert.doesNotThrow(() => act(pending, src + '.return', { id, version, reason: 'Check register' }, manager));
+    pending.attendance.push(mark);
+    assert.equal(left(approve(pending, src)), 35);
+  });
+}
 
 test('one shared balance, identical block names remain distinct by crop, matching normalized product and unit', () => {
   let s = store();

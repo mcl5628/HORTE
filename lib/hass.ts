@@ -1,4 +1,4 @@
-import { assertStockAvailable, cropMovement } from './tea-inputs';
+import { assertInputUseAllowed, cropMovement } from './tea-inputs';
 import { newId } from './id';
 import { todayKampala } from './format';
 import { assertPreviousDraftWeek } from './work-weeks';
@@ -188,7 +188,7 @@ export function applyHassAction(
     };
     if (kind === 'input') {
       stored.stockLinked = true;
-      assertStockAvailable(state, cropMovement(stored, 'hass'));
+      assertInputUseAllowed(state, cropMovement(stored, 'hass'));
     }
     assertDistinctHassEntry(rows, stored);
     if (existing) rows[rows.indexOf(existing)] = stored;
@@ -201,7 +201,7 @@ export function applyHassAction(
   if (action.type === 'hass.approve') {
     if (!hassCanApprove(actor, existing)) fail('Only a separate manager may approve a pending Hass entry.');
     assertWorkDate(state, existing.date);
-    if (existing.kind === 'input') assertStockAvailable(state, cropMovement(existing, 'hass'));
+    if (existing.kind === 'input') assertInputUseAllowed(state, cropMovement(existing, 'hass'));
     assertDistinctHassEntry(rows, existing);
     const after: HassEntry = {
       ...existing,

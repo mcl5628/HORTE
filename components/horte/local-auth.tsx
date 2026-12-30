@@ -9,7 +9,7 @@ import { Badge, Button, Empty, Field, Help, Input, Modal, Panel } from './ui';
 
 type AuthStatus = { online?: boolean; setupRequired: boolean; activationPending?: boolean; user: { id: string; email: string; name: string } | null };
 type LocalAccount = { email: string; name: string; hasLogin: boolean };
-type ApiResult = { ok?: boolean; error?: string };
+type ApiResult = { ok?: boolean; error?: string; changeRequired?:boolean;passwordChanged?:boolean;factorRequired?:boolean };
 const passwordHint = 'Use a long, unique password of 10–256 characters.';
 
 async function readResponse<T>(response: Response): Promise<T & { error?: string }> {
@@ -26,6 +26,11 @@ export function LocalAuth({ onAuthenticated, expired = false }: { onAuthenticate
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
+  const [changing,setChanging]=useState(false);
+  const [personal,setPersonal]=useState('');
+  const [factor,setFactor]=useState(false);
+  const [code,setCode]=useState('');
+  const [notice,setNotice]=useState('');
 
   async function checkStatus(signal?: AbortSignal) {
     setLoading(true); setError('');
@@ -44,11 +49,16 @@ export function LocalAuth({ onAuthenticated, expired = false }: { onAuthenticate
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!status || busy) return;
-    if (status.setupRequired && password !== confirmation) { setError('The passwords do not match. Enter them again.'); return; }
+    if ((status.setupRequired || changing) && (changing ? personal : password) !== confirmation) { setError('The passwords do not match. Enter them again.'); return; }
     setBusy(true); setError('');
     try {
-      const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: status.setupRequired ? 'setup' : 'login', ...(status.setupRequired ? { name: name.trim() } : {}), email: email.trim(), password }) });
+      const response = await fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: status.setupRequired ? 'setup' : 'login', ...(status.setupRequired ? { name: name.trim() } : {}), email: email.trim(), password, ...(changing && {newPassword:personal}), ...(factor && {code}) }) });
       const data = await readResponse<ApiResult>(response);
+      if(response.ok && data.factorRequired){setFactor(true);setNotice('Enter the six-digit code from your authenticator.');return;}
+      if(response.ok && data.changeRequired){setChanging(true);setNotice('Choose a private password of at least 12 characters.');return;}
+      if(response.ok && data.passwordChanged){
+        setChanging(false);setPersonal('');setPassword('');setConfirmation('');setNotice('Password saved. Sign in with your new password.');return;
+      }
       if (!response.ok || !data.ok) {
         if (status.setupRequired && response.status === 409) { await checkStatus(); setPassword(''); setConfirmation(''); }
         throw new Error(data.error || 'Sign-in was not completed. Please retry.');
@@ -84,20 +94,25 @@ export function LocalAuth({ onAuthenticated, expired = false }: { onAuthenticate
       <div className="horte-login-brand">
         <Image src="/horte-logo.webp" alt="HORTE — Hippos of the River Tea Estate" width={1685} height={933} unoptimized className="horte-brand-image" priority />
       </div>
-      <h1>{status.setupRequired ? 'Create your owner account' : expired ? 'Session expired' : 'Welcome back'}</h1>
-      {!status.user && <p className="horte-auth-subtitle">{status.setupRequired
+      <h1>{changing?'Set your password':factor?'Verify your sign-in':status.setupRequired ? 'Create your owner account' : expired ? 'Session expired' : 'Welcome back'}</h1>
+      {!status.user && <p className="horte-auth-subtitle">{notice || (status.setupRequired
         ? 'Set up the first account for this local installation.'
         : expired ? 'HORTE signs you out after 5 minutes of inactivity. Sign in again to continue.'
-        : 'Sign in to your estate workspace.'}</p>}
+        : 'Sign in to your estate workspace.')}</p>}
       {status.user ? <div className="stack horte-auth-fields"><p>Signed in as <strong>{status.user.name}</strong><br /><span className="muted">{status.user.email}</span></p>{error && <Help><span role="alert">{error}</span></Help>}<Button disabled={busy} onClick={() => void onAuthenticated()}><LogIn />Open estate</Button><Button variant="secondary" disabled={busy} onClick={() => void switchAccount()}>Use another account</Button></div> : <form onSubmit={submit} className="stack horte-auth-fields">
         {status.setupRequired && <Field label="Your full name"><Input name="name" autoComplete="name" value={name} onChange={event => setName(event.target.value)} required minLength={2} maxLength={100} disabled={busy} /></Field>}
-        <Field label="Email address"><Input name="email" type="email" autoComplete="username" value={email} onChange={event => setEmail(event.target.value)} required maxLength={254} disabled={busy} autoCapitalize="none" spellCheck={false} /></Field>
-        <Field label="Password" hint={status.setupRequired ? passwordHint : undefined}><Input name="password" type="password" autoComplete={status.setupRequired ? 'new-password' : 'current-password'} value={password} onChange={event => setPassword(event.target.value)} required minLength={status.setupRequired ? 10 : undefined} maxLength={256} disabled={busy} /></Field>
+        <Field label="Email address"><Input name="email" type="email" autoComplete="username" value={email} onChange={event => setEmail(event.target.value)} required maxLength={254} disabled={busy || changing || factor} autoCapitalize="none" spellCheck={false} /></Field>
+        <Field label={changing?'Temporary HORTE password':'Password'} hint={status.setupRequired ? passwordHint : undefined}><Input name="password" type="password" autoComplete={status.setupRequired ? 'new-password' : 'current-password'} value={password} onChange={event => setPassword(event.target.value)} required minLength={status.setupRequired ? 10 : undefined} maxLength={256} disabled={busy || changing || factor} /></Field>
         {status.setupRequired && <Field label="Confirm password"><Input name="confirmPassword" type="password" autoComplete="new-password" value={confirmation} onChange={event => setConfirmation(event.target.value)} required minLength={10} maxLength={256} disabled={busy} /></Field>}
         {error && <div className="help-note" role="alert" style={{ color: '#963b2e', background: '#fff5f0' }}><AlertCircle size={17} style={{ display: 'inline', verticalAlign: 'middle', marginRight: 6 }} />{error}</div>}
-        <Button type="submit" disabled={busy} className="horte-auth-submit">{busy ? <LoaderCircle className="spin" /> : <LogIn />}{busy ? 'Opening your estate…' : status.setupRequired ? 'Create owner & open estate' : 'Sign in securely'}</Button>
-        {status.online && <Link className="link-button" href="/account">Forgot password?</Link>}
-        <p className="horte-auth-hint">{status.setupRequired ? 'Keep this password somewhere safe. It is used only for this HORTE installation.' : status.online ? 'Use your confirmed email. For access, contact the estate director.' : 'Need help signing in? Ask your estate director to reset your password in Estate settings.'}</p>
+        {changing && <>
+          <Field label="New personal password"><Input name="newPassword" type="password" required minLength={12} maxLength={128} autoComplete="new-password" value={personal} onChange={e=>setPersonal(e.target.value)}/></Field>
+          <Field label="Confirm personal password"><Input name="confirmPassword" type="password" required minLength={12} maxLength={128} autoComplete="new-password" value={confirmation} onChange={e=>setConfirmation(e.target.value)}/></Field>
+        </>}
+        {factor && <Field label="Authenticator code"><Input required inputMode="numeric" pattern="[0-9]{6}" autoComplete="one-time-code" value={code} onChange={e=>setCode(e.target.value)}/></Field>}
+        <Button type="submit" disabled={busy} className="horte-auth-submit">{busy ? <LoaderCircle className="spin" /> : <LogIn />}{busy ? 'Please wait…' : changing ? 'Save personal password' : status.setupRequired ? 'Create owner & open estate' : 'Sign in securely'}</Button>
+        {changing || factor ? <button type="button" className="link-button" disabled={busy} onClick={()=>{setChanging(false);setFactor(false);setCode('');setPersonal('');setConfirmation('');setError('');setNotice('');setPassword('');}}>Back to sign in</button> : status.online && <Link className="link-button" href="/account">Director password recovery</Link>}
+        <p className="horte-auth-hint">{status.setupRequired ? 'Keep this password somewhere safe. It is used only for this HORTE installation.' : 'Need help signing in? Ask your estate director to reset your password in Estate settings.'}</p>
       </form>}
       <div className="horte-auth-form-bottom"><ShieldCheck size={16} /><span>{status.online ? 'Private online access' : 'Private local access'} · Uganda (EAT)</span></div>
     </section>

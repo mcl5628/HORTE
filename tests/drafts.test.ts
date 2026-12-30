@@ -91,6 +91,7 @@ test('earlier food and expenses become read-only-indexed drafts with original da
   const drafts = previousWeekDrafts(state, manager, instant(CURRENT, '00:00:00'));
   assert.deepEqual(drafts.map(row => row.id).sort(), ['expense:old-expense', 'food:old-food', 'food:returned']);
   assert.ok(drafts.every(row => row.weekStart === OLD && row.target.weekStart === OLD && row.target.recordId === row.sourceId));
+  assert.ok(drafts.filter(row => row.kind === 'food').every(row => row.view === 'inputs' && row.target.storeSection === 'foods'));
   assert.equal(drafts.find(row => row.id === 'food:returned')?.detail, 'Confirm the source weight');
   assert.deepEqual(previousWeekDrafts(state, supervisor, NOW), []);
   assert.equal(previousWeekDrafts(state, director, NOW).length, 3);

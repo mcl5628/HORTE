@@ -12,7 +12,7 @@ import { hasSeat } from './account-access';
 export { identity } from './auth';
 export { ApiError, response, failure, checkOrigin } from './http';
 type StateRow = { id: string; owner_id: string; revision: number; last_write_id: string };
-const collections = ['people', 'attendance', 'weighings', 'rates', 'deliveries', 'dailyPluckingReports', 'morningPluckerMarks', 'morningPluckerReports', 'receipts', 'weeks', 'cash', 'payments', 'counts', 'expenses', 'foodEntries', 'foodDailyReports', 'coffeeEntries', 'hassEntries', 'livestockEntries', 'livestockPrices', 'feedEntries', 'teaInputEntries', 'sales', 'production', 'audit', 'members'] as const;
+const collections = ['people', 'attendance', 'weighings', 'rates', 'deliveries', 'dailyPluckingReports', 'morningPluckerMarks', 'morningPluckerReports', 'receipts', 'weeks', 'cash', 'payments', 'counts', 'expenses', 'foodEntries', 'foodDailyReports', 'coffeeEntries', 'hassEntries', 'livestockEntries', 'livestockPrices', 'feedPlans', 'feedEntries', 'teaInputEntries', 'sales', 'production', 'audit', 'members'] as const;
 const recordKey = (collection: string, record: Record<string, unknown>) => String(collection === 'weeks' ? record.weekStart : collection === 'members' ? String(record.email).toLowerCase() : record.id);
 const canonical = (value: unknown): string => JSON.stringify(value, (_, entry) => entry && typeof entry === 'object' && !Array.isArray(entry) ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]])) : entry);
 type RecordedOperation = { id: string; actor_id: string; action_type: string; payload_json: string };
@@ -60,7 +60,10 @@ export async function estate(request: Request) {
   // is director-only; use distinct sign-ins for recording and approvals.
   const assignedRoles = isOwner ? Array.from(new Set(['director' as const, ...(member?.roles || [])])) : member!.roles;
   const effectiveRoles = assignedRoles.includes('director') ? ['director' as const] : assignedRoles;
-  const actor: Actor = { ...user, ...(online && { online, name: member?.name || user.name }), roles: effectiveRoles, team: member?.team, isOwner, today: new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()) };
+  const assignment = online && !isOwner && member?.loginId && member.authUserId;
+  const actor: Actor = { ...user, ...(online && { online, name: member?.name || user.name }),
+    ...(assignment && { id: assignment, managed: true }),
+    roles: effectiveRoles, team: member?.team, isOwner, today: new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Kampala', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()) };
   return { state, actor, revision: row.revision };
 }
 export function visibleState(state: EstateState, actor: Actor): EstateState {
@@ -94,6 +97,9 @@ export async function mutate(request: Request) {
   if (prior) { sameOperation(prior, current.actor, body.action); const fresh = await estate(request); return response({ state: visibleState(fresh.state, fresh.actor), actor: fresh.actor, revision: fresh.revision, replayed: true }); }
   if (body.revision !== current.revision) throw new ApiError('Another record was saved while you were editing. Review the latest records before saving again.', 409);
   const { type, payload } = body.action;
+  if (cloud && type === 'member.save' && current.state.members.some(m => m.assignedAt &&
+    m.email.toLowerCase() === String(payload.email).trim().toLowerCase()))
+    throw new ApiError('Use the director account controls to change a managed login.',403);
   if (['transfer.send', 'expense.save', 'receipt.save'].includes(type) && payload.attachmentId !== undefined) {
     const evidence = payload.attachmentId;
     const existing = type === 'expense.save' ? current.state.expenses : type === 'receipt.save' ? current.state.receipts : [];

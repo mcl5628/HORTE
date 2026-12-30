@@ -1,5 +1,6 @@
 export const TEAMS = ['tea_pluckers', 'tea_casuals', 'coffee', 'hass'] as const;
 export type Team = typeof TEAMS[number];
+export type StoreSection = 'crops' | 'feeds' | 'foods';
 export type Crop = 'tea' | 'coffee' | 'hass';
 export type Role = 'director' | 'manager' | 'clerk' | 'supervisor';
 export type AttendanceStatus = 'present' | 'no_work' | 'absent' | 'leave' | 'off' | 'official';
@@ -155,9 +156,13 @@ export interface TeaInputEntry {
 export interface Sale { id: string; date: string; originalDate?: string; crop: Crop; buyer: string; buyerPhone?: string; buyerAddress?: string; product: string; quantity: number; unit: string; price: number; total: number; received: number; reference: string; receiptId?: string; receiptSerial?: number; issuedBy?: string; }
 export interface Production { id: string; date: string; crop: Crop; block: string; quantity: number; unit: string; grade: string; notes: string; }
 export interface AuditEvent { id: string; at: string; actor: string; actorId: string; action: string; detail: string; }
-export interface Member { authUserId?: string; email: string; name: string; roles: Role[]; team?: Team; active: boolean; accessSince?: number; }
-export interface EstateState { schemaVersion: number; weeklyCasualStart?: string; weeklyPluckerStart?: string; people: Person[]; attendance: Attendance[]; weighings: Weighing[]; rates: WageRate[]; deliveries: Delivery[]; dailyPluckingReports?: DailyPluckingReport[]; morningPluckerMarks?: MorningPluckerMark[]; morningPluckerReports?: MorningPluckerReport[]; receipts: FactoryReceipt[]; weeks: PayrollWeek[]; cash: CashMovement[]; payments: WagePayment[]; counts: CashCount[]; expenses: Expense[]; foodEntries?: FoodEntry[]; foodDailyReports?: FoodDailyReport[]; coffeeEntries?: CoffeeEntry[]; hassEntries?: HassEntry[]; livestockPrices?: import('./livestock').LivestockPrice[]; livestockEntries?: import('./livestock').LivestockEntry[]; feedEntries?: import('./feed').FeedEntry[]; teaInputEntries?: TeaInputEntry[]; sales: Sale[]; production: Production[]; audit: AuditEvent[]; members: Member[]; }
-export interface Actor { online?: boolean; id: string; name: string; email: string; roles: Role[]; team?: Team; isOwner?: boolean; today?: string; }
+export interface Member {
+  /** Business records use the employee assignment ID. Managed seats separately pin the Supabase login. */
+  authUserId?: string; loginId?: string; email: string; name: string; roles: Role[]; team?: Team; active: boolean; accessSince?: number;
+  assignedAt?: string; temporaryUntil?: number; changingSince?: number;
+}
+export interface EstateState { schemaVersion: number; weeklyCasualStart?: string; weeklyPluckerStart?: string; people: Person[]; attendance: Attendance[]; weighings: Weighing[]; rates: WageRate[]; deliveries: Delivery[]; dailyPluckingReports?: DailyPluckingReport[]; morningPluckerMarks?: MorningPluckerMark[]; morningPluckerReports?: MorningPluckerReport[]; receipts: FactoryReceipt[]; weeks: PayrollWeek[]; cash: CashMovement[]; payments: WagePayment[]; counts: CashCount[]; expenses: Expense[]; foodEntries?: FoodEntry[]; foodDailyReports?: FoodDailyReport[]; coffeeEntries?: CoffeeEntry[]; hassEntries?: HassEntry[]; livestockPrices?: import('./livestock').LivestockPrice[]; livestockEntries?: import('./livestock').LivestockEntry[]; feedPlans?: import('./feed').FeedPlan[]; feedEntries?: import('./feed').FeedEntry[]; teaInputEntries?: TeaInputEntry[]; sales: Sale[]; production: Production[]; audit: AuditEvent[]; members: Member[]; }
+export interface Actor { online?: boolean; managed?: boolean; id: string; name: string; email: string; roles: Role[]; team?: Team; isOwner?: boolean; today?: string; }
 export interface Action { type: string; payload: Record<string, unknown>; }
 export type Dispatch = (type: string, payload?: Record<string, unknown>) => Promise<boolean>;
 export interface PageProps { state: EstateState; actor: Actor; dispatch: Dispatch; busy: boolean; weekStart: string; setWeekStart: (week: string) => void; selectedDate: string; setSelectedDate: (date: string) => void; notify: (message: string, kind?: 'success' | 'error') => void; recordId?: string; initialRecordWeek?: string; }

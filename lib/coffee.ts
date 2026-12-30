@@ -1,4 +1,4 @@
-import { assertStockAvailable, cropMovement, TEA_INPUT_UNITS } from './tea-inputs';
+import { assertInputUseAllowed, cropMovement, TEA_INPUT_UNITS } from './tea-inputs';
 import { newId } from './id';
 import type { Actor, CoffeeEntry, EstateState, Action } from './types';
 import { todayKampala } from './format';
@@ -96,7 +96,7 @@ function validateCoffeeRecord(state: EstateState, entry: CoffeeEntry) {
     return;
   }
 
-  if (entry.kind === 'input') assertStockAvailable(state, cropMovement(entry, 'coffee'));
+  if (entry.kind === 'input') assertInputUseAllowed(state, cropMovement(entry, 'coffee'));
   const duplicate = rows.some(row =>
     other(row) && row.date === entry.date && normalized(row.block) === normalized(entry.block) &&
     normalized(row.reference) === normalized(entry.reference) && row.quantity === entry.quantity &&

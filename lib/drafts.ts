@@ -1,4 +1,4 @@
-import type { Actor, EstateState, Team } from './types';
+import type { Actor, EstateState, StoreSection, Team } from './types';
 import { addDays, prettyDate, weekDates, weekLabel } from './format';
 import { calculatePayroll, deliveryFieldKg, requisitionsForWeek, daysAfterPayroll } from './domain';
 import { FOOD_KIND_LABELS, FOOD_LABELS } from './food';
@@ -8,16 +8,17 @@ import { currentWorkWeek, workWeekOf } from './work-weeks';
 
 export type DraftKind = 'morning' | 'food' | 'coffee' | 'hass' | 'tea-input' | 'feed' | 'livestock' | 'expense' | 'requisition' | 'payroll' | 'leaf' | 'receipt';
 export interface DraftTarget {
+  storeSection?: StoreSection;
   weekStart?: string; date?: string; recordId?: string; registerSection?: Team | 'staff';
   payrollTab?: 'forecast' | 'weekly' | 'payments' | 'cash';
 }
 export interface DraftItem {
   id: string; sourceId?: string; kind: DraftKind; weekStart: string; date?: string;
   title: string; detail: string; status: string; amount?: number; quantityKg?: number;
-  view: 'foods' | 'coffee' | 'hass' | 'tea-inputs' | 'inputs' | 'livestock' | 'expenses' | 'payroll' | 'register' | 'tea'; target: DraftTarget;
+  view: 'coffee' | 'hass' | 'tea-inputs' | 'inputs' | 'livestock' | 'expenses' | 'payroll' | 'register' | 'tea'; target: DraftTarget;
 }
 export const DRAFT_KIND_LABELS: Record<DraftKind, string> = {
-  morning: 'Plucker morning attendance', food: 'Food records', coffee: 'Coffee records', hass: 'Hass operations', 'tea-input': 'Crop inputs', feed: 'Animal feeds', expense: 'Expenses', requisition: 'Pay requisitions',
+  morning: 'Plucker morning attendance', food: 'Food records', coffee: 'Coffee records', hass: 'Hass operations', 'tea-input': 'Crop inputs', feed: 'Poultry feed', expense: 'Expenses', requisition: 'Pay requisitions',
   livestock: 'Livestock', payroll: 'Weekly payroll', leaf: 'Leaf reports', receipt: 'Factory receipts',
 };
 
@@ -55,7 +56,7 @@ export function previousWeekDrafts(state: EstateState, actor: Actor, now = new D
       title: `${FOOD_LABELS[entry.item]} · ${FOOD_KIND_LABELS[entry.kind]}`,
       detail: entry.status === 'returned' ? entry.reviewNote || 'Correct the source details and resubmit in this original week.' : 'Retained for independent manager approval. This unapproved entry does not change available stock.',
       status: entry.status === 'returned' ? 'Needs correction' : 'Awaiting approval', quantityKg: entry.quantityKg,
-      view: 'foods', target: { weekStart, date: entry.date, recordId: entry.id } });
+      view: 'inputs', target: { storeSection: 'foods', weekStart, date: entry.date, recordId: entry.id } });
   }
   for (const report of state.foodDailyReports || []) {
     if (!['pending', 'returned'].includes(report.status) || !oldDate(report.date)) continue;
@@ -63,7 +64,7 @@ export function previousWeekDrafts(state: EstateState, actor: Actor, now = new D
     add({ id: `food-report:${report.id}`, sourceId: report.id, kind: 'food', weekStart, date: report.date,
       title: `Daily food issue report · ${prettyDate(report.date)}`,
       detail: report.status === 'returned' ? report.reviewNote || 'Correct this original report and resubmit.' : 'Awaiting manager approval of the original dated beans, posho and salt quantities. No stock has been deducted.',
-      status: report.status === 'returned' ? 'Needs correction' : 'Awaiting approval', view: 'foods', target: { weekStart, date: report.date, recordId: report.id } });
+      status: report.status === 'returned' ? 'Needs correction' : 'Awaiting approval', view: 'inputs', target: { storeSection: 'foods', weekStart, date: report.date, recordId: report.id } });
   }
   for (const entry of state.coffeeEntries || []) {
     if (!['pending','returned'].includes(entry.status) || !oldDate(entry.date)) continue;

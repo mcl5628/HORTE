@@ -24,7 +24,7 @@ import { activeHolderIds, canReview, checkAvailability, custodyIssues, livestock
 import { applyHassAction } from './hass';
 import { prepareAnimal, checkAnimals, animalRegister, animalLabel } from './animals';
 import { applyTeaInputAction } from './tea-inputs';
-import { checkFeedConflicts, feedGroups, feedInvoiceExists, feedingSessions, type FeedingSession, type FeedEntry, type FeedLine } from './feed';
+import { checkFeedConflicts, validatePlan, type FeedPlan, feedInvoiceExists, feedingSessions, type FeedingSession, type FeedEntry, type FeedLine } from './feed';
 import { fundingInvoiceKey, invoiceKey, supplierPayments } from './expense-ledger';
 import { checkHarvestSource, checkProduction, checkSaleStock, checkStockChange } from './crop-stock';
 import { nextReceiptSerial, pageLabel } from './receipt-numbers';
@@ -43,7 +43,7 @@ export function emptyState(): EstateState {
   return {
     schemaVersion: 1, people: [], attendance: [], weighings: [], rates: [],
     deliveries: [], dailyPluckingReports: [], morningPluckerMarks: [], morningPluckerReports: [], receipts: [], weeks: [], cash: [], payments: [], counts: [],
-    expenses: [], foodEntries: [], foodDailyReports: [], coffeeEntries: [], hassEntries: [], livestockEntries: [], livestockPrices: [], feedEntries: [], teaInputEntries: [], sales: [], production: [], audit: [], members: [],
+    expenses: [], foodEntries: [], foodDailyReports: [], coffeeEntries: [], hassEntries: [], livestockEntries: [], livestockPrices: [], feedPlans: [], feedEntries: [], teaInputEntries: [], sales: [], production: [], audit: [], members: [],
   };
 }
 
@@ -168,9 +168,14 @@ function existing<T extends { id: string }>(items: T[], value: unknown, label: s
 }
 function feedLine(raw: unknown, kind: FeedEntry['kind'], received: string): FeedLine {
   const line = object(raw, 'Feed item');
-  if (typeof line.group !== 'string' || !Object.hasOwn(feedGroups, line.group)) fail('Choose a feed group.');
+  if (line.group !== 'poultry') fail('Choose the poultry feed group. Cattle feed belongs in the estate books.');
   const product = text(line.product, 'Feed type', true, 100).replace(/\s+/g, ' ');
   const unit = line.unit;
+  if (kind === 'count') {
+    if (unit !== 'kg') fail('Enter counted stock in kilograms.');
+    const kg = numeric(line.quantity, 'Physical stock', 3);
+    return { group: 'poultry', product, unit, quantity: kg, kg, price: 0, amount: 0 };
+  }
   if (kind === 'feeding' && unit !== 'kg') fail('Enter the quantity fed in kilograms.');
   if (unit !== 'kg' && unit !== 'bag') fail('Choose kilograms or bags.');
   const qty = numeric(line.quantity, 'Feed quantity', unit === 'bag' ? 0 : 3, true);
@@ -860,7 +865,7 @@ const ACTION_ROLES: Record<string, Role[]> = {
   'livestock.review': ['manager'], 'livestock.receive': ['director'], 'livestock.recover': ['director'], 'livestock.resolve': ['director'],
   'hass.save': ['clerk'], 'hass.approve': ['manager'], 'hass.return': ['manager'], 'hass.cancel': ['clerk'],
   'teaInput.save': ['clerk'], 'teaInput.approve': ['manager'], 'teaInput.return': ['manager'], 'teaInput.cancel': ['clerk'],
-  'feed.save': ['clerk'], 'feed.approve': ['manager'], 'feed.return': ['manager'], 'feed.cancel': ['clerk'],
+  'feed.plan': ['manager'], 'feed.save': ['clerk'], 'feed.approve': ['manager'], 'feed.return': ['manager'], 'feed.cancel': ['clerk'],
   'food.save': ['clerk'], 'food.approve': ['manager'], 'food.return': ['manager'], 'food.cancel': ['clerk'],
   'foodReport.submit': ['clerk'], 'foodReport.approve': ['manager'], 'foodReport.return': ['manager'], 'foodReport.cancel': ['clerk'],
   'sale.collect': ['clerk'], 'production.save': ['clerk'], 'member.save': ['director'],
@@ -893,6 +898,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
   next.livestockEntries ??= [];
   next.livestockPrices ??= [];
   next.feedEntries ??= [];
+  next.feedPlans ??= [];
   next.teaInputEntries ??= [];
   const now = clockTime.toISOString();
   const clock = casualClock(clockTime);
@@ -1133,6 +1139,23 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
         checkHarvestSource(next, 'hass', after.date, after.block, false);
       audit(before, after); break;
     }
+    case 'feed.plan': {
+      const stage = text(payload.stage, 'Bird stage') as FeedPlan['stage'];
+      const effectiveFrom = date(payload.effectiveFrom, 'Ration start date');
+      const previous = next.feedPlans.find(p => p.stage === stage && p.effectiveFrom === effectiveFrom);
+      if (previous && previous.id !== payload.replaceId) fail('Review the existing ration for this start date before replacing it.');
+      const plan: FeedPlan = {
+        id: previous?.id ?? id('feed_plan'), stage, effectiveFrom,
+        product: text(payload.product, 'Feed product', true, 100).replace(/\s+/g, ' '),
+        grams: numeric(payload.grams, 'Daily grams per bird', 0, true),
+        sessions: [...array(payload.sessions, 'Feeding sessions')] as FeedingSession[],
+        recordedBy: actorId, recordedByName: actorName, recordedAt: now,
+      };
+      validatePlan(next, plan);
+      put(next.feedPlans, plan);
+      audit(previous, plan);
+      break;
+    }
     case 'feed.save':
     case 'feed.approve':
     case 'feed.return':
@@ -1142,7 +1165,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       if (old && payload.expectedVersion !== old.version) fail('This record changed. Refresh and review it again.');
       if (action.type === 'feed.save') {
         const kind = payload.kind;
-        if (kind !== 'opening' && kind !== 'purchase' && kind !== 'feeding') fail('Choose opening stock, a purchase or feeding.');
+        if (kind !== 'opening' && kind !== 'purchase' && kind !== 'feeding' && kind !== 'count') fail('Choose a valid feed activity.');
         if (kind === 'feeding' && (typeof payload.session !== 'string' || !Object.hasOwn(feedingSessions, payload.session)))
           fail('Choose morning, afternoon or evening for the feeding session.');
         const session = kind === 'feeding' ? payload.session as FeedingSession : undefined;
@@ -1158,6 +1181,8 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
         const total = numeric(sumMoney(lines.map(line => line.amount)), 'Feed cost', 0, purchase);
         const entry: FeedEntry = {
           id: old?.id ?? id('feed'), version: id('feed_version'), date: received, kind, session, supplier, reference,
+          batchId: kind === 'feeding' ? text(payload.batchId, 'Poultry batch') : undefined,
+          explanation: kind === 'feeding' || kind === 'count' ? text(payload.explanation, 'Explanation', false, 500) : undefined,
           lines, total, status: 'pending', recordedBy: old?.recordedBy ?? actorId,
           recordedByName: old?.recordedByName ?? actorName, recordedAt: old?.recordedAt ?? now,
           updatedBy: actorId, updatedByName: actorName, updatedAt: now,
@@ -1183,8 +1208,8 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
         entry.expenseId = id('expense');
         expense = {
           id: entry.expenseId, date: entry.date, supplier: entry.supplier, reference: entry.reference,
-          category: 'inputs', crop: 'shared', asset: 'Animal feeds', amount: entry.total, paid: 0,
-          description: 'Animal feeds · ' + entry.lines.map(l => l.product + ' (' + l.kg + ' kg)').join(', ').slice(0, 975),
+          category: 'inputs', crop: 'shared', asset: 'Poultry feed', amount: entry.total, paid: 0,
+          description: 'Poultry feed · ' + entry.lines.map(l => l.product + ' (' + l.kg + ' kg)').join(', ').slice(0, 975),
           recordedBy: entry.recordedBy, recordedByName: entry.recordedByName, recordedAt: entry.recordedAt,
           updatedBy: entry.updatedBy, updatedByName: entry.updatedByName, updatedAt: entry.updatedAt,
           approvedBy: actorId, approvedByName: actorName, approvedAt: now, version: id('expense_version'),
@@ -1951,7 +1976,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const key = invoiceKey(entry.supplier, entry.reference);
       if (!key) fail('Enter a receipt or voucher reference for this expense.');
       if (feedInvoiceExists(next, entry.supplier, entry.reference))
-        fail('This invoice is already in Animal feeds. Approval creates its supplier expense automatically.');
+        fail('This invoice is already in Poultry feed. Approval creates its supplier expense automatically.');
       if (next.expenses.some(e => e.id !== entry.id && invoiceKey(e.supplier, e.reference) === key))
         fail('An invoice with this supplier and reference already exists. Check the expense register before entering it again.');
       put(next.expenses, entry); audit(old, entry); break;

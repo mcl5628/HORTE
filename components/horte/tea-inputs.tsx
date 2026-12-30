@@ -27,6 +27,8 @@ import {
   matchingTeaApplications,
   needsRepeatReason,
   inputLedger,
+  inputAttendanceIssue,
+  staffedInputFields,
   INPUT_FIELDS,
   lowStock,
   teaStockBalances,
@@ -112,6 +114,10 @@ export function TeaInputsPage({
   const ledger = useMemo(() => inputLedger(state), [state]);
   const entries = useMemo(() => (store ? ledger : ledger.filter((e) => e.field === 'tea')), [store, ledger]);
   const [crop, setCrop] = useState<Crop | 'all'>('all');
+  const [useDate, setUseDate] = useState(today);
+  const staffed = useMemo(() => staffedInputFields(state, useDate), [state, useDate]);
+  const eligible = staffed.filter(field => store ? crop === 'all' || crop === field : field === 'tea');
+  const canUse = !!useDate && useDate <= today && eligible.length > 0;
   const [stockSearch, setStockSearch] = useState('');
   const canRecord = teaCanRecord(actor);
   const manager = actor.roles.includes('manager') && !actor.roles.includes('director');
@@ -184,10 +190,14 @@ export function TeaInputsPage({
   }, [recordId, entries]);
 
   function start(kind: TeaInputEntry['kind'], entry?: TeaInputEntry, stock?: TeaStockBalance) {
-    const blank = newForm(kind, today);
-    if (store && kind === 'application')
-      blank.field =
-        crop !== 'all' ? crop : stock?.fields[0] || currentStock.find((s) => s.balance > 0)?.fields[0] || 'tea';
+    const blank = newForm(kind, kind === 'application' ? useDate : today);
+    if (kind === 'application' && !entry) {
+      const field = stock
+        ? stock.fields.find(f => eligible.includes(f))
+        : eligible.find(f => currentStock.some(s => s.balance > 0 && s.fields.includes(f))) || eligible[0];
+      if (!canUse || !field) return;
+      blank.field = field;
+    }
     setForm(
       entry
         ? fromEntry(entry)
@@ -202,7 +212,7 @@ export function TeaInputsPage({
   }
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canRecord || busy || !editor) return;
+    if (!canRecord || busy || !editor || useIssue) return;
     const existing = editor === 'new' ? null : editor;
     const payload = {
       ...form,
@@ -328,6 +338,9 @@ export function TeaInputsPage({
     ]);
   }
   const apply = form.kind === 'application';
+  const useIssue = editor && apply ? inputAttendanceIssue(state, form.field, form.date) : '';
+  const reviewIssue = review?.kind === 'application' && review.status === 'pending'
+    ? inputAttendanceIssue(state, review.field || 'tea', review.date) : '';
   const assigning = form.kind === 'assignment';
   const restock = form.kind === 'restock';
   const selected = currentStock.find((s) => s.key === teaStockKey(form));
@@ -356,14 +369,17 @@ export function TeaInputsPage({
         }
       >
         {canRecord && (
-          <div className="tea-inline-actions">
+          <div className="tea-inline-actions" style={{ alignItems: 'flex-end' }}>
             {store && (
               <Button variant="secondary" disabled={busy} onClick={() => start('opening')}>
                 <PackagePlus size={16} /> Add input
               </Button>
             )}
+            <Field label="Use date">
+              <Input type="date" max={today} value={useDate} onChange={e => setUseDate(e.target.value)} />
+            </Field>
             <Button
-              disabled={busy}
+              disabled={busy || !canUse}
               onClick={() => start('application')}
             >
               <FlaskConical size={16} /> Record use
@@ -371,6 +387,15 @@ export function TeaInputsPage({
           </div>
         )}
       </PageHeading>
+      {canRecord && !canUse && <Help tone="warning">
+        {!useDate || useDate > today ? 'Choose a use date up to today.'
+          : store && crop === 'all'
+            ? 'No field casuals are marked present on this date. Check the daily register or choose another use date.'
+            : inputAttendanceIssue(state, store && crop !== 'all' ? crop : 'tea', useDate)}
+      </Help>}
+      {canRecord && store && canUse && staffed.length < INPUT_FIELDS.length && <Help>
+        Casual workers are marked present for {staffed.map(f => CROP_LABELS[f]).join(', ')} only. Other fields cannot use inputs on this date.
+      </Help>}
       <div className="stat-grid tea-inputs-stats">
         <Stat
           label={store ? 'Stock items' : 'Assigned to Tea'}
@@ -512,7 +537,7 @@ export function TeaInputsPage({
                                   Assign fields
                                 </Button>
                                 <Button
-                                  disabled={!item.balance}
+                                  disabled={busy || !canUse || !item.balance || !item.fields.some(f => eligible.includes(f))}
                                   onClick={() => start('application', undefined, item)}
                                 >
                                   Use
@@ -858,6 +883,7 @@ export function TeaInputsPage({
         wide
       >
         <form className="stack" onSubmit={save}>
+          {useIssue && <Help tone="warning">{useIssue}</Help>}
           {(apply || originalWeek) && <Help>{originalWeek
             ? `Keep this correction in the week of ${prettyDate(originalWeek)}. The original date was ${prettyDate(editing!.date)}.`
             : 'Choose the work date first. Available products and quantities follow the assignments and stock for that date.'}</Help>}
@@ -1132,7 +1158,7 @@ export function TeaInputsPage({
             </Button>
             <Button
               type="submit"
-              disabled={busy || !canRecord || !!duplicate || (explainRepeat && !form.repeatReason.trim()) || ((assigning || form.kind === 'opening') && !form.fields.length)}
+              disabled={busy || !canRecord || !!useIssue || !!duplicate || (explainRepeat && !form.repeatReason.trim()) || ((assigning || form.kind === 'opening') && !form.fields.length)}
             >
               Save for manager approval
             </Button>
@@ -1152,6 +1178,7 @@ export function TeaInputsPage({
       >
         {review && (
           <div className="stack tea-review-details">
+            {reviewIssue && <Help tone="warning">{reviewIssue}</Help>}
             <div className="tea-ledger-name">
               <strong>
                 {kindLabel[review.kind]} · {review.product}
@@ -1268,7 +1295,7 @@ export function TeaInputsPage({
                       >
                         Return to clerk
                       </Button>
-                      <Button disabled={busy || !!reviewDuplicate || missingReason || (!!matchKey && confirmedMatch !== matchKey)} onClick={() => void reviewAction('approve')}>
+                      <Button disabled={busy || !!reviewIssue || !!reviewDuplicate || missingReason || (!!matchKey && confirmedMatch !== matchKey)} onClick={() => void reviewAction('approve')}>
                         <CheckCircle2 size={16} /> Approve & lock
                       </Button>
                     </>

@@ -58,7 +58,7 @@ export function directorDashboard(state: EstateState, actor: Actor, start: strin
   const earlier = state.weeks.filter(w => w.weekStart < start && w.final)
     .map(w => ({ start: w.weekStart, owed: w.final!.total - (earlierPaid.get(w.weekStart) ?? 0) }))
     .filter(w => w.owed > 0).sort((a, b) => a.start.localeCompare(b.start));
-  const stock = start === current ? buildAttention(state, actor, now).filter(item => item.view === 'foods' || item.view === 'inputs') : [];
+  const stock = start === current ? buildAttention(state, actor, now).filter(item => item.view === 'inputs') : [];
   return {
     mobile, weekStart: start, today, current, requests, requested: requests.reduce((sum, request) => sum + request.amount, 0),
     wagesToSend, expensesToSend, remaining: wagesToSend + expensesToSend,

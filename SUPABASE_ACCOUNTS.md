@@ -8,33 +8,24 @@ HORTE recognises the existing estate owner by Supabase user ID. Only this direct
 2. Have the director sign in to HORTE and open **Estate settings**. Check that the email belongs to the intended owner and that **User accounts** shows the director as **Estate owner**. If the identity or email is wrong, stop before assigning staff. Do not delete the owner or reset the database.
 3. In [Supabase Auth settings](https://supabase.com/docs/guides/auth/general-configuration), disable public sign-ups and anonymous sign-ins. Keep email and password sign-in and email confirmation enabled. Keep access to the director’s mailbox for recovery.
 
-## Configure invitation and password emails
+## Manage permanent estate logins
 
-- In Netlify, keep the existing production database URL and publishable key. Add **HORTE_SUPABASE_SECRET_KEY** with a dedicated [Supabase secret key](https://supabase.com/docs/guides/getting-started/api-keys) starting with `sb_secret_`. Restrict it to the production server functions and mark it as a secret. Never put it in client code, a public environment variable, Git or chat. This credential is used only for the director’s invitation request.
-- In Supabase Auth set the [Site URL](https://supabase.com/docs/guides/auth/redirect-urls) to `https://horte-management-system.netlify.app` with no trailing slash. Configure [custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp) for recipients outside the Supabase project team. A staff member does not need project administrator access.
-- Deploy the account page and API before changing the templates. In [Email templates](https://supabase.com/docs/guides/auth/auth-email-templates), use the following links in **Invite user** and **Reset password** respectively. Preserve the double braces. Leave email link tracking off so the URL fragment reaches HORTE.
+Keep three distinct mailboxes under estate control. The existing owner stays linked to the director’s Supabase user ID. Only the director manages online logins. In **Estate settings → User accounts**, choose **Assign manager** or **Assign clerk**. Check the mailbox carefully and enter the employee’s full name. HORTE creates a Supabase login. It does not create the Gmail mailbox.
 
-**Invite user**
+Create or generate a temporary HORTE password of 12–128 characters. Pass it privately to the employee. Keep the mailbox password and recovery details with the director. No invitation email or SMTP is required for this step. A temporary password expires after 24 hours. The employee must choose a different personal password before signing in to the estate.
 
-```html
-<p>The estate director has invited you to HORTE.</p>
-<p><a href="{{ .SiteURL }}/account#invite={{ .TokenHash }}">Accept invitation and set password</a></p>
-<p>If you did not expect this invitation, contact the director.</p>
-```
+- **Force logout** invalidates current HORTE sessions. The employee can sign back in.
+- **Suspend** blocks further access. Use this immediately on departure. Review pending work and outstanding cash before reassigning responsibilities.
+- **Reset password** keeps the same employee identity. Reactivation requires a temporary password.
+- **Replace employee** preserves the role email and assigns a new internal ID. Old receipts, approvals and money remain attributed to the former employee. Reconcile open transfers and cash separately. Keep the former employee’s staff record for payroll history.
+- **Account history** shows changes and the latest ten successful sign-ins for the mailbox in Uganda time.
 
-**Reset password**
+If provisioning fails during a password change, HORTE keeps the account suspended. Refresh and wait one minute before retrying with a fresh password. Do not delete the owner or reset the estate. Login controls use the existing private estate tables. Local SQLite accounts keep their separate password panel.
 
-```html
-<p><a href="{{ .SiteURL }}/account#recovery={{ .TokenHash }}">Choose a new HORTE password</a></p>
-<p>If you did not request a reset, ignore this email.</p>
-```
+## Director protection and recovery
 
-## Activate and verify each staff login
+Select **Set up two-factor sign-in**. Confirm the director’s HORTE password, add the private setup key to a time-based authenticator and verify a six-digit code. Protect the authenticator backup. The director must complete this personally. Staff resets are handled in HORTE by the director. Email recovery in HORTE is restricted to the director.
 
-1. The director selects **Estate settings → User accounts → Assign account** and checks the name, personal email and role. Saving authorises the confirmed owner of that email. An existing Supabase user can sign in immediately. A new employee needs **Send invitation** and confirmation of the recipient.
-2. The employee opens the email privately and sets a personal password. The link is checked when they submit the password. They then sign in from the home page. For an expired link request another invitation or use **Forgot password** for an existing account.
-3. The director chooses **Refresh**. The first successful HORTE sign-in establishes verified status, binds the user ID to that email and starts recent sign-in history. An accepted invitation also binds the recipient ID, but email delivery alone does not confirm sign-in. The table keeps the ten most recent successful online HORTE logins per email in Uganda time.
-4. Confirm the manager can review submissions and the clerk can record them. Neither should be able to assign access. Test a five-minute idle sign-out. Only use test transactions in an isolated test database.
-5. To replace someone, review unresolved receipts and money in their custody. Suspend their account and assign the replacement's own email. Keep historical records. If old assignments conflict, suspend the extra accounts first. Legacy supervisor, non-owner director and combined-role logins are blocked.
+Keep the production database URL, publishable key and server-only Supabase secret in Netlify. The secret is used for administrative Auth operations and private Storage. Do not put the secret in browser code, Git or chat.
 
-HORTE stores this history in the existing private estate table. No database migration is required. The local SQLite version keeps its separate password panel. The first deployment of the account changes requires online users to sign in again.
+For director recovery set the Supabase Site URL to `https://horte-management-system.netlify.app` without a trailing slash. Configure mail delivery for the director’s address. Set the Reset password template link to `{{ .SiteURL }}/account#recovery={{ .TokenHash }}` and disable link tracking. Preserve the double braces. A password reset does not replace the authenticator.

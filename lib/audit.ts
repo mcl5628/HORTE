@@ -61,6 +61,13 @@ const labels: Record<string, string> = {
   'receipt.print': 'Customer copy requested',
   'production.save': 'Harvest recorded',
   'member.save': 'Account access updated',
+  'account.lock': 'Account locked for password change',
+  'account.assign': 'Estate login assigned',
+  'account.replace': 'Account holder replaced',
+  'account.reset': 'Temporary password issued',
+  'account.activate': 'Personal password set',
+  'account.logout': 'All employee sessions ended',
+  'account.suspend': 'Employee login suspended',
   'plucker.morningMark': 'Morning plucker check-in changed',
   'plucker.morningReport': 'Morning plucker register submitted',
   'foodReport.submit': 'Daily food report submitted',
@@ -79,6 +86,7 @@ const labels: Record<string, string> = {
   'teaInput.approve': 'Farm input entry approved',
   'teaInput.return': 'Farm input entry returned for correction',
   'teaInput.cancel': 'Farm input entry cancelled',
+  'feed.plan': 'Poultry ration set',
   'feed.save': 'Feed entry recorded or corrected',
   'feed.approve': 'Feed entry approved',
   'feed.return': 'Feed entry returned for correction',
@@ -201,9 +209,11 @@ export function auditBrief(event: AuditEvent, state: EstateState) {
     case 'teaInput.save': case 'teaInput.approve': case 'teaInput.return': case 'teaInput.cancel':
       return describe(row.kind, row.item || row.product, quantity(row.quantity, row.unit), row.block,
         reference, row.date, row.status, row.reviewNote);
+    case 'feed.plan': return describe(row.stage, row.product, quantity(row.grams, 'g per bird daily'),
+      Array.isArray(row.sessions) && row.sessions.join(', '), row.effectiveFrom);
     case 'feed.save': case 'feed.approve': case 'feed.return': case 'feed.cancel': {
       const lines: FeedLine[] = Array.isArray(row.lines) ? row.lines : [];
-      return describe(row.kind, row.session, row.status, reference, row.date, row.supplier,
+      return describe(row.kind, row.batchLabel, row.session, row.status, reference, row.date, row.supplier, row.explanation,
         row.kind === 'purchase' && amountLabel(row.total),
         lines.map(line => describe(line.product, quantity(line.kg, 'kg'))).join(', '), row.reviewNote);
     }

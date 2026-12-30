@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { withFieldWorkers } from './input-attendance';
 import assert from 'node:assert/strict';
 import { applyAction, emptyState } from '../lib/domain';
 import { hassCanApprove, hassCanRecord, hassSummary } from '../lib/hass';
@@ -17,6 +18,7 @@ const act = (state: EstateState, type: string, payload: Record<string, unknown>,
 const inputPayload = { kind: 'input', date: '2026-12-15', block: 'Hass Block A', item: 'Fertilizer', quantity: 20, unit: 'kg', reference: 'HASS-BOOK-1', inputCategory: 'Fertilizer' };
 const harvestPayload = { kind: 'harvest', date: '2026-12-15', block: 'Hass Block A', item: 'Hass avocados', quantity: 140.5, unit: 'kg', reference: 'HASS-BOOK-2', grade: 'Grade A', fruitCount: 420, crates: 16, destination: 'Packing shed', variety: 'Hass' };
 function stock(state=emptyState(),product='Fertilizer',unit='kg') {
+  withFieldWorkers(state, 'hass', '2026-12-08', '2026-12-15');
   state = act(state,'teaInput.save',{kind:'opening', date:'2026-12-01',category:'Fertilizer',product,unit,quantity:150,fields:['hass'],reference:'OPEN'});
   const {id,version}=state.teaInputEntries!.at(-1)!;
   return act(state,'teaInput.approve',{id,version},manager);

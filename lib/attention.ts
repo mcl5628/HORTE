@@ -1,6 +1,6 @@
 import { activeRecipient, DIRECT_TRANSFER, mobileWages, receivesTransfer, totalSent } from './mobile-money';
 import { closure, calendarSchedule } from './work-calendar';
-import type { Actor, EstateState, Team } from './types';
+import type { Actor, EstateState, StoreSection, Team } from './types';
 import { ATTENDANCE_CUTOFF, casualClock, currentPerson, isDailyTeam, recruitmentOpen } from './casual-register';
 import { addDays, mondayOf, money, prettyDate, weekDates } from './format';
 import { payrollSupplement, transferRoom, canApproveExpense, canRecordWorkerPayment, deliveryFieldKg, paymentRegister, requisitionsForWeek, requisitionWindow, requisitionExpired, payrollEndDate, availableRequisitionExpenses } from './domain';
@@ -10,16 +10,16 @@ import { canApproveFoodDailyReport, hasOtherIssue } from './food-daily-report';
 import { coffeeCanRecord, coffeeCanApprove } from './coffee';
 import { hassCanRecord, hassCanApprove } from './hass';
 import { canReview, custodyIssues } from './livestock';
-import { feedBalances, feedTitle } from './feed';
+import { feedForecast, feedingBatches, feedingTaken, feedTitle } from './feed';
 import { teaCanApprove, teaCanRecord, estateStock, lowStock } from './tea-inputs';
 import { morningPluckerReport, morningPluckerRoster, PLUCKER_MORNING_CUTOFF } from './morning-pluckers';
 
-export interface AttentionTarget { weekStart?: string; date?: string; recordId?: string; registerSection?: Team | 'staff'; payrollTab?: 'transfers' | 'reconciliation' | 'forecast' | 'weekly' | 'payments' | 'cash'; }
+export interface AttentionTarget { storeSection?: StoreSection; weekStart?: string; date?: string; recordId?: string; registerSection?: Team | 'staff'; payrollTab?: 'transfers' | 'reconciliation' | 'forecast' | 'weekly' | 'payments' | 'cash'; }
 export interface AttentionItem {
   id: string;
   title: string;
   detail: string;
-  view: 'register' | 'recruitment' | 'tea' | 'tea-inputs' | 'inputs' | 'foods' | 'coffee' | 'hass' | 'livestock' | 'expenses' | 'payroll' | 'drafts';
+  view: 'register' | 'recruitment' | 'tea' | 'tea-inputs' | 'inputs' | 'coffee' | 'hass' | 'livestock' | 'expenses' | 'payroll' | 'drafts';
   actionLabel: string;
   count: number;
   /** Stable identities of the individual records represented by a grouped alert. */
@@ -57,7 +57,7 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
       ? `${stock.balanceKg.toFixed(3)} kg available; approximately ${stock.daysCover?.toFixed(1)} feeding days left. Reorder threshold ${stock.reorderAtKg.toFixed(3)} kg (three days). ${pendingCurrent ? 'Incoming stock recorded this week still awaits approval.' : 'Only approved restocks count as available stock.'}`
       : `Approved stock is empty. ${pendingCurrent ? 'Incoming stock recorded this week still awaits approval.' : 'Record and approve a restock before further usage.'}`;
     return { id: `${stock.balanceKg <= 0 ? 'food-empty' : 'food-low'}:${stock.item}`, title: stock.balanceKg <= 0 ? `${stock.label} stock is empty` : `${stock.label} needs restocking`, detail,
-      view: 'foods', actionLabel: 'Open food stock', count: 1, severity: stock.level === 'critical' ? 'urgent' : 'warning' };
+      view: 'inputs', target: { storeSection: 'foods' }, actionLabel: 'Open food stock', count: 1, severity: stock.level === 'critical' ? 'urgent' : 'warning' };
   });
   const teaStockItems: AttentionItem[] = estateStock(state, today)
     .filter(lowStock)
@@ -77,14 +77,33 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
     });
   }
   // Stock and custody warnings remain active independently of the source week.
-  for (const stock of feedBalances(state, today)) {
+  const forecast = feedForecast(state, today);
+  if (isClerk || isManager) {
+    const missing = feedingBatches(state, today).filter(b => !b.plan);
+    if (missing.length) mobile.push({ id: 'feed-rations', title: 'Poultry rations needed',
+      detail: missing.map(b => b.label).join(', ') + ' · The manager sets daily grams and sessions in Store.',
+      view: 'inputs', actionLabel: 'Open poultry feed', count: missing.length, severity: 'warning', target: { recordId: 'feed_stock' } });
+    const yesterday = addDays(today, -1);
+    const missed = feedingBatches(state, yesterday).flatMap(b => b.sessions
+      .filter(s => !feedingTaken(state, yesterday, b.id, s.session)).map(s => b.label + ' · ' + s.session));
+    if (missed.length) mobile.push({ id: 'feed-missed:' + yesterday, title: 'Missing poultry feeding records',
+      detail: prettyDate(yesterday) + ' · ' + missed.join(', '), view: 'inputs', actionLabel: 'Check feeding',
+      count: missed.length, severity: 'warning', target: { recordId: 'feed_day_' + yesterday } });
+    if (forecast.some(s => s.physicalKg > 0) && today >= addDays(week, 5) &&
+        !state.feedEntries?.some(e => e.kind === 'count' && e.status !== 'cancelled' && belongsToWeek(e.date)))
+      mobile.push({ id: 'feed-count:' + week, title: 'Weekly poultry feed count due',
+        detail: 'Compare physical stock with the Store balance, including expired feed.', view: 'inputs',
+        actionLabel: 'Check stock', count: 1, severity: 'warning', target: { recordId: 'feed_stock' } });
+  }
+  for (const stock of forecast) {
     if (!stock.low && !stock.expiredKg && !stock.expiringKg) continue;
     const detail = [stock.availableKg + ' kg available'];
-    if (stock.low) detail.push('At or below reorder level');
+    if (stock.days != null) detail.push(stock.days.toFixed(1) + ' days at the planned ration');
+    if (stock.low) detail.push('Reorder feed');
     if (stock.expiredKg) detail.push(stock.expiredKg + ' kg expired');
     if (stock.expiringKg) detail.push(stock.expiringKg + ' kg expiring within 30 days');
     mobile.push({ id: 'feed-stock:' + stock.key, title: stock.product + ' needs attention', detail: detail.join(' · '),
-      view: 'inputs', actionLabel: 'Open animal feeds', count: 1, severity: stock.expiredKg ? 'urgent' : 'warning', target: { recordId: 'feed_stock' } });
+      view: 'inputs', actionLabel: 'Open poultry feed', count: 1, severity: stock.expiredKg ? 'urgent' : 'warning', target: { recordId: 'feed_stock' } });
   }
   if (actor.roles.includes('director') && state.livestockEntries?.length) {
     const { funds, pending } = custodyIssues(state);
@@ -136,8 +155,8 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
       if (!excess.length) continue;
       const details = excess.map(item => FOOD_LABELS[item] + ' +' + Number((report.issuedKg[item] - report.recommendedKg[item]).toFixed(3)) + ' kg');
       mobile.push({ id: 'food-excess:' + report.id, title: 'Food above estimate · ' + prettyDate(report.date),
-        detail: details.join(', ') + '. ' + (report.adjustmentReason || ''), view: 'foods', actionLabel: 'View food report',
-        count: 1, severity: 'warning', expiresAt: nextWeekAt, target: { recordId: report.id, date: report.date } });
+        detail: details.join(', ') + '. ' + (report.adjustmentReason || ''), view: 'inputs', actionLabel: 'View food report',
+        count: 1, severity: 'warning', expiresAt: nextWeekAt, target: { storeSection: 'foods', recordId: report.id, date: report.date } });
     }
     // Read-only notification, never expose a request before manager release.
     const directorRequests: AttentionItem[] = state.weeks
@@ -215,15 +234,15 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
         const midnight = instant(addDays(today, 1), '00:00');
         add({ id: 'food-missing:' + today, title: 'Today’s food usage is missing',
           detail: 'Submit one daily report for permanent staff and tea pluckers. A late submission requires an explanation.',
-          view: 'foods', actionLabel: 'Record daily usage', count: 1, severity: 'info', dueAt: midnight, expiresAt: midnight,
-          target: { date: today, recordId: 'daily-food-' + today } });
+          view: 'inputs', actionLabel: 'Record daily usage', count: 1, severity: 'info', dueAt: midnight, expiresAt: midnight,
+          target: { storeSection: 'foods', date: today, recordId: 'daily-food-' + today } });
       }
       const returnedReports = (state.foodDailyReports || []).filter(report => report.status === 'returned' && belongsToWeek(report.date));
-      add({ id: 'food-report-returned', title: `${plural(returnedReports.length, 'daily food report')} returned for correction`, detail: 'Open the original report, read the manager’s reason, and resubmit corrected quantities or source details.', view: 'foods', actionLabel: 'Open food calculator', target: { date: returnedReports[0]?.date, recordId: returnedReports[0]?.id }, ...records(returnedReports), severity: 'warning' });
+      add({ id: 'food-report-returned', title: `${plural(returnedReports.length, 'daily food report')} returned for correction`, detail: 'Open the original report, read the manager’s reason, and resubmit corrected quantities or source details.', view: 'inputs', actionLabel: 'Open food calculator', target: { storeSection: 'foods', date: returnedReports[0]?.date, recordId: returnedReports[0]?.id }, ...records(returnedReports), severity: 'warning' });
     }
     if (canRecordFood(actor)) {
       const returned = (state.foodEntries || []).filter(entry => entry.status === 'returned' && belongsToWeek(entry.date));
-      add({ id: 'food-returned', title: `${plural(returned.length, 'food entry', 'food entries')} returned for correction`, detail: 'Read the manager’s review note, correct the details and resubmit for approval.', view: 'foods', actionLabel: 'Review returned food entries', target: { weekStart: week, date: today }, ...records(returned), severity: 'warning' });
+      add({ id: 'food-returned', title: `${plural(returned.length, 'food entry', 'food entries')} returned for correction`, detail: 'Read the manager’s review note, correct the details and resubmit for approval.', view: 'inputs', actionLabel: 'Review returned food entries', target: { storeSection: 'foods', weekStart: week, date: today }, ...records(returned), severity: 'warning' });
     }
     if (hassCanRecord(actor)) {
       const returned = (state.hassEntries || []).filter(entry => entry.status === 'returned' && belongsToWeek(entry.date));
@@ -260,11 +279,11 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
 
   if (isManager) {
     const dailyReports = (state.foodDailyReports || []).filter(report => belongsToWeek(report.date) && canApproveFoodDailyReport(actor, report));
-    add({ id: 'food-report-approval', title: `${plural(dailyReports.length, 'daily food issue report')} awaiting approval`, detail: 'One report contains beans, posho and salt. Review the quantities together. Approval deducts only the foods issued.', view: 'foods', actionLabel: 'Review food reports', target: { date: dailyReports[0]?.date, recordId: dailyReports[0]?.id }, ...records(dailyReports), severity: 'warning' });
+    add({ id: 'food-report-approval', title: `${plural(dailyReports.length, 'daily food issue report')} awaiting approval`, detail: 'One report contains beans, posho and salt. Review the quantities together. Approval deducts only the foods issued.', view: 'inputs', actionLabel: 'Review food reports', target: { storeSection: 'foods', date: dailyReports[0]?.date, recordId: dailyReports[0]?.id }, ...records(dailyReports), severity: 'warning' });
   }
   if (isManager) {
     const food = (state.foodEntries || []).filter(entry => belongsToWeek(entry.date) && canApproveFood(actor, entry));
-    add({ id: 'food-approval', title: `${plural(food.length, 'food entry', 'food entries')} awaiting approval`, detail: 'Review restocks, opening counts and daily usage. Approved entries update stock and become locked.', view: 'foods', actionLabel: 'Review food entries', target: { weekStart: week, date: today }, ...records(food), severity: 'warning' });
+    add({ id: 'food-approval', title: `${plural(food.length, 'food entry', 'food entries')} awaiting approval`, detail: 'Review restocks, opening counts and daily usage. Approved entries update stock and become locked.', view: 'inputs', actionLabel: 'Review food entries', target: { storeSection: 'foods', weekStart: week, date: today }, ...records(food), severity: 'warning' });
     const pendingTeaInputs = (state.teaInputEntries || []).filter(entry => belongsToWeek(entry.date) && teaCanApprove(actor, entry));
     add({ id: 'tea-input-approval', title: `${plural(pendingTeaInputs.length, 'input entry', 'input entries')} awaiting approval`, detail: 'Review receipts, field assignments and tea applications in the shared store.', view: 'inputs', actionLabel: 'Review inputs', ...records(pendingTeaInputs), severity: 'warning', target: { weekStart: week, date: today, recordId: pendingTeaInputs[0]?.id } });
     const pendingHass = (state.hassEntries || []).filter(entry => belongsToWeek(entry.date) && hassCanApprove(actor, entry));
@@ -289,7 +308,7 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
     }
   }
 
-  for (const item of [...stockItems, ...teaStockItems]) add({ ...item, target: { weekStart: week, date: today } });
+  for (const item of [...stockItems, ...teaStockItems]) add({ ...item, target: { weekStart: week, date: today, ...item.target } });
   return items.sort((a, b) => priority[a.severity] - priority[b.severity] || (a.dueAt || 'z').localeCompare(b.dueAt || 'z') || a.id.localeCompare(b.id));
 }
 

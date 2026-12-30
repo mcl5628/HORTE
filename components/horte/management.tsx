@@ -18,6 +18,7 @@ import { LocalAccountsPanel } from './local-auth';
 import { estateSchedule, type SettingsNavigate } from '@/lib/estate-settings';
 import { dayLabels } from '@/lib/work-calendar';
 import { AccountAccess } from './account-access';
+import { ManagedAccess } from './managed-access';
 import { ReceiptNumber, SalesReceipt } from './sales-receipt';
 import { pageLabel } from '@/lib/receipt-numbers';
 import { StaffRecordsPanel } from './operations';
@@ -512,7 +513,7 @@ export function SettingsPage(props: PageProps & { onCredentialsChanged?: () => P
       <p style={{marginTop:10}}>The director sends Mobile Money. The manager confirms receipt, sets wage rates, approves actual payroll and pays workers. The clerk records payments and marks suppliers paid individually.</p>
       <Help>Pluckers earn from field kilograms. Other casuals earn for days worked, including work on payday. Staff attendance creates no automatic salary calculation.</Help>
     </Panel>
-    {editable && <AccountAccess {...props}/>}
+    {editable && (actor.online ? <ManagedAccess {...props}/> : <AccountAccess {...props}/>)}
     {editable && !actor.online && <LocalAccountsPanel members={state.members} currentEmail={actor.email} notify={props.notify} disabled={busy} onSaved={props.onCredentialsChanged} />}
     {hasRole(actor, 'director', 'manager', 'clerk') && <StaffRecordsPanel {...props} />}
   </div>;

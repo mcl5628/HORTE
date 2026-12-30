@@ -1,6 +1,6 @@
 import { animalRegister } from './animals';
 import { eggLabel } from './eggs';
-import { feedBalances, feedGroups } from './feed';
+import { feedBalances, feedGroups, feedPerformance } from './feed';
 import { livestockSummary, products, type Product } from './livestock';
 import { stockEntries } from './livestock-ledger';
 import type { EstateState } from './types';
@@ -32,11 +32,11 @@ export function livestockReport(state: EstateState, from: string, to: string) {
   const feedStock = feedBalances(state, to);
   const issues = (state.feedEntries ?? []).filter(e =>
     e.kind === 'feeding' && e.status === 'approved' && e.date >= from && e.date <= to).flatMap(e => e.lines);
-  const feed = (['cattle', 'poultry'] as const).map(group => ({
-    name: feedGroups[group],
-    used: round(issues.filter(line => line.group === group).reduce((n, line) => n + line.kg, 0)),
-    available: round(feedStock.filter(row => row.group === group).reduce((n, row) => n + row.availableKg, 0)),
-  }));
+  const feed = [{
+    name: feedGroups.poultry,
+    used: round(issues.filter(line => line.group === 'poultry').reduce((n, line) => n + line.kg, 0)),
+    available: round(feedStock.reduce((n, row) => n + row.availableKg, 0)),
+  }];
   const payments = through.filter(e => e.status === 'approved' && e.date >= from);
   const collected = payments.reduce((n, e) => n + (e.kind === 'handover' ? 0 : e.amount || 0) - (e.refundTotal || 0), 0);
   const handedOver = payments.reduce((n, e) => n + (e.kind === 'handover' ? e.amount || 0 : 0) - (e.directorRefund || 0), 0);
@@ -44,7 +44,7 @@ export function livestockReport(state: EstateState, from: string, to: string) {
   const milkFor = (session: 'morning' | 'evening') =>
     round(milk.filter(e => e.session === session).reduce((n, e) => n + (e.quantity || 0), 0));
   return {
-    rows, feed, milking: count('milking'), layers: count('layer'),
+    rows, feed, feeding: feedPerformance(state, from, to), milking: count('milking'), layers: count('layer'),
     morning: milkFor('morning'), evening: milkFor('evening'),
     milk: rows.find(r => r.product === 'milk')!.produced, eggs: rows.find(r => r.product === 'eggs')!.produced,
     sales: rows.reduce((n, r) => n + r.value, 0), received: rows.reduce((n, r) => n + r.received, 0),
@@ -69,5 +69,10 @@ export function livestockCsv(state: EstateState, from: string, to: string) {
     ['At period end'], ['Held by managers UGX', r.held], ['Pending handover UGX', r.pendingHandover],
     ['Uncollected UGX', r.due], ['Pending buyer payments UGX', r.awaiting], ['Pending entries in period', r.pending], [],
     ['Animal feed', 'Used kg', 'Available kg'], ...r.feed.map(row => [row.name, row.used, row.available]),
+    ['Planned kg for approved sessions', r.feeding.expected], ['Actual kg for those sessions', r.feeding.actual],
+    ['Variance kg', r.feeding.variance], ['Poultry feed consumed UGX', r.feeding.cost ?? 'Unpriced'],
+    ['Layer feed kg', r.feeding.layerKg], ['Layer feed per 30 eggs UGX', r.feeding.perTray ?? 'Unavailable'], [],
+    ['Batch', 'Planned kg for approved sessions', 'Actual kg', 'Eggs collected'],
+    ...r.feeding.batches.map(b => [b.label,b.expected,b.actual,b.eggs]),
   ];
 }

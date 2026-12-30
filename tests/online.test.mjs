@@ -41,11 +41,24 @@ test('hosted login, director access, member roles, revision checks and logout', 
     clerk: {id: 'clerk-uid', email: 'clerk@example.test'},
   };
   const sessions = new Map();
+  const managed = new Map();
+  let unavailable = false;
   const emails = [], passwords = [];
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
   globalThis.fetch = async (url, opts) => {
     assert.equal(new URL(url).origin, 'https://project.supabase.co');
+    if(url.includes('/admin/users')) {
+      assert.equal(opts.headers.apikey,'sb_secret_test');
+      const body=opts.body && JSON.parse(opts.body);
+      const id=body?.id || url.split('/').at(-1);
+      const current=managed.get(id);
+      if(opts.method==='GET') return current ? Response.json(current.user) : Response.json({}, {status:404});
+      if(unavailable) return Response.json({}, {status:503});
+      const user=current?.user || {id,email:body.email,email_confirmed_at:new Date().toISOString()};
+      managed.set(id,{user,password:body.password});
+      return Response.json(user);
+    }
     if (url.endsWith('/invite')) {
       assert.equal(opts.headers.apikey,'sb_secret_test');
       emails.push(JSON.parse(opts.body).email);
@@ -53,7 +66,7 @@ test('hosted login, director access, member roles, revision checks and logout', 
     }
     assert.equal(opts.headers.apikey, 'sb_publishable_test');
     if (url.endsWith('/recover')) return Response.json({});
-    if (url.endsWith('/verify')) {
+    if (url.endsWith('/auth/v1/verify')) {
       const {type,token_hash} = JSON.parse(opts.body);
       if (token_hash !== 'a'.repeat(40)) return Response.json({}, {status:403});
       const user = type === 'invite' ? users.clerk : users.director;
@@ -63,13 +76,24 @@ test('hosted login, director access, member roles, revision checks and logout', 
     }
     if (url.endsWith('/token?grant_type=password')) {
       const {email, password} = JSON.parse(opts.body);
-      if (password !== 'correct') return Response.json({}, {status: 400});
-      const user = Object.values(users).find(u => u.email === email);
+      const seat=[...managed.values()].find(row=>row.user.email===email);
+      if (password !== (seat?.password ?? 'correct')) return Response.json({}, {status: 400});
+      const user = seat?.user || Object.values(users).find(u => u.email === email);
       const access_token = 'test.' + user.id + '.token';
       sessions.set(access_token, user);
       return Response.json({access_token, user, expires_in: 3600});
     }
     const token = opts.headers.Authorization.slice(7);
+    if(url.endsWith('/factors')) return Response.json({id:'authenticator',totp:{secret:'sample-setup-key'}});
+    if(url.endsWith('/factors/authenticator/challenge'))return Response.json({id:'challenge'});
+    if(url.endsWith('/factors/authenticator/verify')){
+      if(JSON.parse(opts.body).code!=='123456')return Response.json({},{status:400});
+      const user=sessions.get(token);
+      user.factors=[{id:'authenticator',factor_type:'totp',status:'verified'}];
+      const access_token='test.'+Buffer.from(JSON.stringify({aal:'aal2'})).toString('base64url')+'.token';
+      sessions.set(access_token,user);
+      return Response.json({access_token,expires_in:3600});
+    }
     if (url.endsWith('/logout?scope=local')) {
       sessions.delete(token);
       return new Response(null, {status:204});
@@ -245,6 +269,63 @@ test('hosted login, director access, member roles, revision checks and logout', 
       assert.equal((await open(replacement,id)).status,404);
     } finally { globalThis.fetch = priorFetch; }
   });
+  await t.test('director-managed permanent mailbox keeps distinct employee history and revokes old sessions', async()=>{
+    const email='manager@example.test';
+    const manage=async(action,data={},cookie=director)=>{
+      const state=await (await get(director)).json();
+      const member=state.state.members.find(m=>m.email===email);
+      return accounts.POST(request(cookie,{email,action,role:'manager',expectedSince:member?.accessSince??null,...data}));
+    };
+    const temp='Unique temporary secret 1',personal='Private employee password 1';
+    const sign=(password,newPassword)=>auth.POST(request('',{action:'login',email,password,newPassword}));
+    const cookie=async password=>{
+      const res=await sign(password);
+      assert.equal(res.status,200,await res.clone().text());
+      return res.headers.get('set-cookie').split(';')[0];
+    };
+    const assign={name:'First manager',password:temp};
+    assert.equal((await manage('assign',assign,replacement)).status,403);
+    assert.equal((await manage('assign',{...assign,email:users.director.email})).status,400);
+    assert.equal((await manage('assign',{...assign,password:'short'})).status,400);
+    const created=await manage('assign',assign);
+    assert.equal(created.status,200,await created.clone().text());
+    const initial=await sign(temp);
+    assert.equal(initial.headers.get('set-cookie'),null);
+    assert.equal((await initial.json()).changeRequired,true);
+    assert.equal((await sign(temp,temp)).status,400);
+    assert.equal((await sign(temp,personal)).status,200);
+    assert.equal((await sign(temp)).status,401);
+    const original=await cookie(personal);
+    const actor=(await (await get(original)).json()).actor;
+    assert.equal(actor.name,'First manager');
+    assert.equal((await manage('logout')).status,200);
+    assert.equal((await get(original)).status,403);
+    const again=await cookie(personal);
+    assert.equal((await manage('suspend')).status,200);
+    assert.equal((await get(again)).status,403);
+    assert.equal((await sign(personal)).status,403);
+    assert.equal((await manage('reset',{password:temp})).status,200);
+    assert.equal((await sign(temp,personal)).status,200);
+    const afterReset=await cookie(personal);
+    assert.equal((await (await get(afterReset)).json()).actor.id,actor.id);
+    assert.equal((await manage('replace',{name:'New manager',password:temp})).status,200);
+    assert.equal((await get(afterReset)).status,403);
+    assert.equal((await sign(personal)).status,401);
+    assert.equal((await sign(temp,'Second personal password')).status,200);
+    const next=await cookie('Second personal password');
+    const second=(await (await get(next)).json()).actor;
+    assert.notEqual(second.id,actor.id);
+    assert.equal(second.email,email);
+    assert.equal(second.name,'New manager');
+    assert.equal((await get(afterReset)).status,403);
+    unavailable=true;
+    assert.equal((await manage('reset',{password:temp})).status,409);
+    assert.equal((await get(next)).status,403);
+    unavailable=false;
+    const copy=JSON.stringify(await onlineSnapshot(db));
+    assert.doesNotMatch(copy,/Unique temporary secret|Private employee password|Second personal password/);
+    assert.match(copy,/First manager/);assert.match(copy,/New manager/);assert.match(copy,/account.replace/);
+  });
   assert.match(header, /Max-Age=300/);
   const session = res.headers.get('x-horte-session');
   assert.ok(session);
@@ -272,4 +353,20 @@ test('hosted login, director access, member roles, revision checks and logout', 
   const logout = await auth.POST(request(active, {action:'logout'}));
   assert.match(logout.headers.get('set-cookie'), /Max-Age=0/);
   assert.equal((await get(active)).status,401);
+  await t.test('director must verify the authenticator before receiving estate access',async()=>{
+    const owner=(await login(users.director)).headers.get('set-cookie').split(';')[0];
+    const enroll=await accounts.POST(request(owner,{action:'enrollFactor',password:'correct'}));
+    assert.equal((await enroll.json()).factorId,'authenticator');
+    const verify=await accounts.POST(request(owner,{action:'verifyFactor',factorId:'authenticator',code:'123456'}));
+    assert.equal(verify.status,200);
+    assert.equal((await get(verify.headers.get('set-cookie').split(';')[0])).status,200);
+    assert.notEqual((await get(owner)).status,200);
+    const first=await login(users.director);
+    assert.equal((await first.json()).factorRequired,true);
+    assert.equal(first.headers.get('set-cookie'),null);
+    const second=code=>auth.POST(request('',{action:'login',email:users.director.email,password:'correct',code}));
+    assert.equal((await second('000000')).status,401);
+    const valid=await second('123456');
+    assert.equal((await get(valid.headers.get('set-cookie').split(';')[0])).status,200);
+  });
 });

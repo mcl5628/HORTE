@@ -217,7 +217,7 @@ export function Foods({ state, actor, dispatch, busy, notify, recordId, initialR
   }
 
   return <div className="foods-page stack">
-    <PageHeading eyebrow="ESTATE STORES" title="Foods" description="Beans, posho and salt — from the store to each day’s meals.">
+    <PageHeading eyebrow="ESTATE STORE" title="Foods" description="Manage beans, posho and salt for staff and tea pluckers.">
       {tab === 'ledger' ? <Button variant="secondary" onClick={exportLedger} disabled={!filtered.length}><Download />Export ledger</Button> : tab === 'report' ? <><Button variant="secondary" disabled={rangeChanged} onClick={exportReport}><Download />Export report</Button><Button variant="secondary" disabled={rangeChanged} onClick={() => window.print()}><Printer />Print / PDF</Button></> : null}
       {editable && <><Button variant="secondary" disabled={working} onClick={() => openEntry('restock')}><PackagePlus />Restock</Button></>}
     </PageHeading>

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { withFieldWorkers } from './input-attendance';
 import assert from 'node:assert/strict';
 import { requisitionPdf } from '../lib/requisition-pdf';
 import { applyAction, payrollSupplement, transferRoom, emptyState, getWeek, calculatePayroll, calculateCash, requisitionWindow } from '../lib/domain';
@@ -161,7 +162,8 @@ test('crop entries protect work dates through review, allow cancellation and rec
   const closed = { days: Array(6).fill('closed') };
   act(stocked, 'calendar.save', closed, manager, holiday);
   for (const [source, data] of cropActions) {
-    const saved = act(stocked, source + '.save', { ...data, date: payday }, clerk, payday);
+    const ready = source === 'teaInput' ? withFieldWorkers(structuredClone(stocked), 'tea_casuals', payday) : stocked;
+    const saved = act(ready, source + '.save', { ...data, date: payday }, clerk, payday);
     const key = `${source}Entries` as const;
     const { id, version } = saved[key]!.at(-1)!;
     const edit = { id, version };
@@ -172,6 +174,7 @@ test('crop entries protect work dates through review, allow cancellation and rec
     const returned = act(saved, source + '.return', { ...edit, reason: 'Wrong date' }, manager, payday);
     assert.throws(() => act(returned, 'calendar.save', closed, manager, payday), /Keep 2026-12-16 open/);
     const cancelled = act(returned, source + '.cancel', { id, version: returned[key]!.at(-1)!.version, reason: 'Duplicate' }, clerk, payday);
+    if (source === 'teaInput') cancelled.attendance = [];
     act(cancelled, 'calendar.save', closed, manager, payday);
     // An old pending entry may predate the calendar checks.
     saved.weeks[0].calendar!.days[2] = 'holiday';
@@ -431,6 +434,19 @@ test('both transfer paths apply the wallet limit even without a withdrawal plan'
   assert.equal(totalSent(transfer(send(s,{...direct,amount:500,wages:500,network:'MTN'}))),500);
 });
 
+test('same mailbox replacement cannot take over the previous manager’s transfer', () => {
+  const s = send(fundedWeek());
+  const original = {...s.members[0],assignedAt:weekStart,authUserId:manager.id,active:false};
+  s.members[0]=original;
+  assert.ok(suspensionWarnings(s,original).some(w=>w.detail.includes('TX-111')));
+  const replacement={...manager,managed:true,id:'new-appointment'};
+  s.members[0]={...original,active:true,authUserId:replacement.id};
+  assert.throws(()=>respond(s,24000,undefined,replacement),/Only/);
+  assert.ok(!suspensionWarnings(s,s.members[0]).some(w=>w.detail.includes('TX-111')));
+  transfer(s).managerId=manager.email;
+  transfer(s).managerEmail=manager.email;
+  assert.throws(()=>respond(s,24000,undefined,replacement),/Only/);
+});
 test('inactive recipient needs evidence before funding or reassignment and the replacement confirms independently', () => {
   const s = fundedWeek();
   const waiting = respond(send(s),15000,'Statement mismatch');

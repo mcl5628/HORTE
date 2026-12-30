@@ -108,7 +108,7 @@ export function activeHolderIds(state: EstateState) {
 }
 
 export function custodyIssues(state: EstateState, summary = livestockSummary(state.livestockEntries)) {
-  const active = new Set(receivingManagers(state).flatMap(m => [m.authUserId, m.email.toLowerCase()]));
+  const active = new Set(receivingManagers(state).flatMap(m => m.assignedAt ? [m.authUserId] : [m.authUserId, m.email.toLowerCase()]));
   const holders = activeHolderIds(state);
   const funds = [...summary.holders].filter(([id,h]) => !holders.has(id) && h.held > h.pending);
   const pending = (state.livestockEntries || []).filter(e => e.status === 'pending' && e.managerId && !active.has(e.managerId));
@@ -119,7 +119,7 @@ export function canReview(entry: LivestockEntry, actor: Actor) {
   if (entry.status !== 'pending' || entry.recordedBy === actor.id) return false;
   if (entry.kind === 'handover' || entry.kind === 'reversal') return actor.roles.includes('director');
   return actor.roles.includes('manager') && !actor.roles.includes('director') &&
-    (!entry.managerId || entry.managerId === actor.id || entry.managerId === actor.email.toLowerCase());
+    (!entry.managerId || entry.managerId === actor.id || (!actor.managed && entry.managerId === actor.email.toLowerCase()));
 }
 
 function add(a: number, b: number) {

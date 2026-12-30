@@ -163,10 +163,16 @@ function LivestockSummary({ l }: { l: EstateReport['livestock'] }) {
         rows={l.rows.map(row => [products[row.product], currency(row.value), currency(row.received), currency(row.outstanding)])}/>
       <p>Balances include unconfirmed payments on sales from this period.</p>
     </Section>
-    <Section title="Animal feed · kg" icon={<Warehouse />}>
+    <Section wide title="Poultry feed" icon={<Warehouse />}>
       <Table label="Animal feed" headers={['Feed', 'Used', 'Available']}
         rows={l.feed.map(row => [row.name, fmt(row.used), fmt(row.available)])}/>
-      <p>Approved feeding during the period and usable stock at close. Expired feed is excluded from availability.</p>
+      {l.feeding.batches.length > 0 && <Table label="Feed by poultry batch" headers={['Batch','Planned kg','Used kg','Eggs collected']}
+        rows={l.feeding.batches.map(b => [b.label,fmt(b.expected),fmt(b.actual),fmt(b.eggs)])}/>}
+      <p>Approved sessions with rations used {fmt(l.feeding.actual)} kg against {fmt(l.feeding.expected)} kg planned.
+        {' '}Variance {fmt(l.feeding.variance)} kg. Expired feed is excluded from available stock.</p>
+      <p>Feed consumed {l.feeding.cost == null ? 'includes unpriced stock' : 'cost UGX ' + currency(l.feeding.cost)}.
+        {' '}Layers used {fmt(l.feeding.layerKg)} kg for {fmt(l.feeding.eggs)} eggs.
+        {' '}{l.feeding.perTray == null ? 'Feed cost per tray unavailable.' : 'Feed cost per tray UGX ' + currency(l.feeding.perTray) + '.'}</p>
     </Section>
   </>;
 }
