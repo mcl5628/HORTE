@@ -6,8 +6,8 @@ import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 import type { EstateState, Actor, Action, PageProps, StoreSection, Team } from '@/lib/types';
 import { TEAMS, TEAM_LABELS } from '@/lib/types';
 import { addDays, currency, money, number, todayKampala, mondayOf, weekLabel, prettyDate, hasRole } from '@/lib/format';
-import { emptyState, calculatePayroll, calculateCash, getWeek, deliveryFieldKg, receiptFactoryShares, plannedPaymentDate } from '@/lib/domain';
-import { overviewLeaf, overviewWages, workDayLabel } from '@/lib/overview';
+import { emptyState, calculatePayroll, calculateCash, getWeek, plannedPaymentDate } from '@/lib/domain';
+import { overviewDeliveries, overviewLeaf, overviewWages, workDayLabel } from '@/lib/overview';
 import { DirectorDashboard } from './director-dashboard';
 import { WorkCalendarPage, CalendarSummary } from './work-calendar';
 import { reconcilePayroll } from '@/lib/payroll-reconciliation';
@@ -28,7 +28,6 @@ import { AnalyticsPage } from './analytics';
 import { AccountActions } from './account-actions';
 import { DraftsPage } from './drafts';
 import { previousWeekDrafts } from '@/lib/drafts';
-import { inWorkWeek } from '@/lib/work-weeks';
 import { SidebarAttentionBadge, type SidebarAttentionSummary } from './attention';
 import { attentionAccountScope, type AttentionTarget } from '@/lib/attention';
 import { RecruitmentPage } from './recruitment';
@@ -93,11 +92,8 @@ export function Overview(props: PageProps & {
   const totalWages=payroll.reduce((s,r)=>s+r.gross,0), missingRates=payroll.reduce((s,r)=>s+r.missingRates,0);
   const today = todayKampala();
   const missingDays = payroll.reduce((s,r)=>s+r.daily.filter(day=>day.date<=today && day.quantity===null).length,0);
-  const matches=new Map<string,{field:number;factory:number}>();
-  state.receipts.forEach(r=>receiptFactoryShares(r).forEach(s=>{const x=matches.get(s.deliveryId)||{field:0,factory:0};matches.set(s.deliveryId,{field:x.field+s.fieldKg,factory:x.factory+s.factoryKg});}));
-  const pending=state.deliveries.filter(d=>inWorkWeek(d.date,weekStart)&&deliveryFieldKg(d)-(matches.get(d.id)?.field||0)>0.0005);
+  const { pending, recent } = overviewDeliveries(state, weekStart, dates);
   const olderDrafts=previousWeekDrafts(state,actor);
-  const recent=[...state.deliveries].filter(d=>dates.includes(d.date)).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,4);
   const final=week.final; const progress=totalWages?Math.min(100,cash.paid/totalWages*100):0;
   const supervisorOnly=actor.roles.length>0&&actor.roles.every(r=>r==='supervisor');
   const calendar = (week.calendar || hasRole(actor,'manager')) && <CalendarSummary week={week} open={()=>navigate('calendar')}/>;
@@ -139,7 +135,18 @@ export function Overview(props: PageProps & {
         {final?'View payments':'Review weekly payroll'}
       </Button>
     </Panel></div>
-    <div className="dashboard-grid"><Panel><div className="panel-header"><div><h2>Recent tea deliveries</h2><p>From the field to Muzizi Tea Factory</p></div><Button variant="ghost" onClick={()=>navigate('tea')}>View all</Button></div>{recent.length?<div className="table-wrap"><table className="data-table"><thead><tr><th>Delivery</th><th className="numeric">Field kg</th><th className="numeric">Factory kg</th><th>Status</th></tr></thead><tbody>{recent.map(d=>{const field=deliveryFieldKg(d),match=matches.get(d.id);const covered=match&&Math.abs(match.field-field)<.001;return <tr key={d.id}><td><strong>{d.code}</strong><small>{prettyDate(d.date,{day:'numeric',month:'short'})} · {d.vehicle||'Hired truck'}</small></td><td className="numeric">{number(field)}</td><td className="numeric">{match?number(match.factory):'—'}</td><td><Badge tone={covered?'green':match?'blue':'amber'}>{covered?'Matched':match?'Part matched':'Awaiting receipt'}</Badge></td></tr>;})}</tbody></table></div>:<Empty title="No deliveries this week" description="Create a load from the recorded field weighings, then match the factory receipt when it returns."><Button variant="secondary" onClick={()=>navigate('tea')}>Open tea deliveries</Button></Empty>}</Panel>
+    <div className="dashboard-grid"><Panel><div className="panel-header"><div><h2>Recent tea deliveries</h2><p>From the field to Muzizi Tea Factory</p></div><Button variant="ghost" onClick={()=>navigate('tea')}>View all</Button></div>
+      {recent.length ? <div className="table-wrap"><table className="data-table">
+        <thead><tr><th>Delivery</th><th className="numeric">Field kg</th><th className="numeric">Factory kg</th><th>Status</th></tr></thead>
+        <tbody>{recent.map(({delivery:d, comparison:c}) => <tr key={d.id}>
+          <td><strong>{d.code}</strong><small>{prettyDate(d.date,{day:'numeric',month:'short'})} · {c.fieldKg===0?'No dispatch':d.vehicle||'Hired truck'}</small></td>
+          <td className="numeric">{number(c.fieldKg,3)}</td>
+          <td className="numeric">{c.matchedFieldKg>0?number(c.factoryKg,3):'—'}</td>
+          <td><Badge tone={c.fieldKg===0?'neutral':c.pendingKg===0?'green':c.matchedFieldKg>0?'blue':'amber'}>{c.status}</Badge>
+            {c.fieldKg===0 && <small>No receipt required</small>}</td>
+        </tr>)}</tbody>
+      </table></div> : <Empty title="No deliveries this week" description="Create a load from the recorded field weighings, then match the factory receipt when it returns."><Button variant="secondary" onClick={()=>navigate('tea')}>Open tea deliveries</Button></Empty>}
+    </Panel>
     <Panel><div className="panel-header"><div><h2>Across the estate</h2><p>Recorded labour by crop</p></div><Sprout size={19} color="#829875"/></div>{([{crop:'tea',label:'Tea fields',icon:Leaf},{crop:'coffee',label:'Coffee',icon:Coffee},{crop:'hass',label:'Hass avocado',icon:Sprout}] as const).map(c=>{const rows=payroll.filter(r=>r.quantity>0 && (c.crop==='tea'?r.team.startsWith('tea'):r.team===c.crop));return <div className="crop-row" key={c.crop}><div className={`crop-icon ${c.crop}`}><c.icon size={19}/></div><div className="crop-row-main"><strong>{c.label}</strong><small>{new Set(rows.map(r=>r.workerId)).size} workers with recorded activity</small></div><div className="crop-row-total">{currency(rows.reduce((s,r)=>s+r.gross,0))}<small>UGX earned</small></div></div>;})}<div style={{padding:'14px 22px',fontSize:12,color:'#8c997e'}}>Tea includes pluckers and shamba casuals.</div></Panel></div>
     <div className="two-column"><Panel><div className="panel-header"><div><h2>Needs your attention</h2><p>A few things to keep the week moving</p></div><ClipboardListIcon/></div><div className="action-list">{olderDrafts.length>0&&<button className="action-item" onClick={()=>navigate('drafts')}><Archive/><div>{olderDrafts.length} previous-week drafts<small>Kept in their original weeks for separate completion</small></div><ChevronRight size={16}/></button>}<button className="action-item" onClick={()=>navigate('tea')}><ReceiptText/><div>{pending.length?`${pending.length} ${pending.length===1?'delivery awaits':'deliveries await'} complete receipts`:'Selected-week factory records are up to date'}<small>Keep pending factory figures separate from confirmed weights</small></div><ChevronRight size={16}/></button><button className="action-item" onClick={()=>navigate(missingRates?'rates':'register')}><NotebookPen/><div>{missingRates?`${missingRates} work entries need a rate`:missingDays?`${missingDays} daily entries need confirmation`:'Daily work and attendance'}<small>Review worker IDs, quantities and source-book references</small></div><ChevronRight size={16}/></button><button className="action-item" onClick={()=>openPayroll(final?'payments':'weekly')}><Wallet/><div>{final ? cash.owed ? `${money(cash.owed)} in outstanding wages` : 'Payroll settled' : 'Review recorded wages'}<small>{final?'Check payouts against the approved register':`Complete actual work through ${workDayLabel(end)} before approval`}</small></div><ChevronRight size={16}/></button></div></Panel><Panel><div className="panel-header"><div><h2>Latest activity</h2><p>Entries and approvals, with a clear trail</p></div><Button variant="ghost" onClick={()=>navigate('audit')}>View all</Button></div><div className="action-list">{state.audit.length?[...state.audit].slice(-3).reverse().map(a=><div className="action-item" key={a.id}><CheckCircle2/><div>{activityLabel(a)}<small>{a.actor} · {new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'Africa/Kampala'}).format(new Date(a.at))}</small></div></div>):<div style={{padding:'18px 0 26px',fontSize:14,color:'#8a977d'}}>Your first saved record will appear here.</div>}</div></Panel></div>
   </>;
@@ -166,7 +173,7 @@ function Workspace({ onExpire }: { onExpire: () => void }) {
   const [loading,setLoading]=useState(true); const [busy,setBusy]=useState(false); const busyRef=useRef(false); const revision=useRef(0); const [error,setError]=useState(''); const [errorStatus,setErrorStatus]=useState(0);
   const [menu,setMenu]=useState(false);const [isMobile,setIsMobile]=useState(false);const [serverReachable,setServerReachable]=useState(true);const [help,setHelp]=useState(false);const [epoch,setEpoch]=useState(0);
   const [storeSection, setStoreSection] = useState<StoreSection>('crops');
-  const [recordTarget,setRecordTarget]=useState<{recordId?:string;weekStart?:string}>({});
+  const [recordTarget,setRecordTarget]=useState<AttentionTarget>({});
   const [sidebarAttention,setSidebarAttention]=useState<SidebarAttentionSummary|null>(null);
   const [toasts,setToasts]=useState<{id:string;text:string;kind:string}[]>([]); const requestNumber=useRef(0);
   function notify(text:string,kind:'success'|'error'='success'){const id=newId();setToasts(v=>[...v.slice(-2),{id,text,kind}]);setTimeout(()=>setToasts(v=>v.filter(t=>t.id!==id)),6500);}
@@ -212,7 +219,7 @@ function Workspace({ onExpire }: { onExpire: () => void }) {
     if(target?.registerSection)setRegisterTeam(target.registerSection);
     if(target?.payrollTab)setPayrollTab(target.payrollTab);
     setEpoch(value=>value+1);
-    setRecordTarget({recordId:target?.recordId,weekStart:target?.weekStart});
+    setRecordTarget(target ?? {});
     // Refresh only after a deliberate navigation; background alert polls never replace an open form.
     void fetchLive();
   }
@@ -345,7 +352,7 @@ function Workspace({ onExpire }: { onExpire: () => void }) {
   const props:PageProps={state,actor,dispatch,busy,weekStart,setWeekStart:selectWeek,selectedDate,setSelectedDate,notify,recordId:recordTarget.recordId,initialRecordWeek:recordTarget.weekStart};
   let page=<Overview {...props} navigate={navigate} onNavigate={openAttention}/>;
   if(view==='calendar')page=<WorkCalendarPage key={weekStart} {...props} picker={<WeeklyPicker week={weekStart} onChange={selectWeek}/>}/>;
-  if(view==='analytics')page=<AnalyticsPage {...props}/>;if(view==='drafts')page=<DraftsPage {...props} onNavigate={openAttention}/>;if(view==='coffee')page=<CoffeePage {...props}/>;if(view==='livestock')page=<LivestockPage {...props}/>;if(view==='hass')page=<HassPage {...props}/>;if(view==='inputs')page=<StorePage key={recordTarget.recordId ?? "store"} {...props} section={storeSection} onSectionChange={section=>navigate('inputs',section)}/>;if(view==='tea-inputs')page=<TeaInputsPage key="tea" {...props}/>;if(view==='workers')page=<DailyAttendancePage {...props}/>;if(view==='recruitment')page=<RecruitmentPage {...props} openRegister={team=>{setRegisterTeam(team);navigate('register');}}/>;if(view==='register')page=<RegisterPage {...props} initialTeam={registerTeam}/>;if(view==='tea')page=<TeaPage {...props}/>;if(view==='payroll')page=<PayrollPage {...props} initialTab={payrollTab}/>;if(view==='rates')page=<RatesPage {...props}/>;if(view==='expenses')page=<ExpensesPage {...props}/>;if(view==='production')page=<ProductionPage {...props}/>;if(view==='reports')page=<ReportsPage key={actor.id} />;if(view==='audit')page=<AuditPage {...props}/>;if(view==='settings')page=<SettingsPage {...props} onNavigate={openAttention} onCredentialsChanged={()=>fetchLive(false)}/>;
+  if(view==='analytics')page=<AnalyticsPage {...props}/>;if(view==='drafts')page=<DraftsPage {...props} onNavigate={openAttention}/>;if(view==='coffee')page=<CoffeePage {...props}/>;if(view==='livestock')page=<LivestockPage {...props} onInvoice={(recordId,date)=>openAttention('production',{productionTab:'Livestock sales',recordId,weekStart:mondayOf(date)})}/>;if(view==='hass')page=<HassPage {...props}/>;if(view==='inputs')page=<StorePage key={recordTarget.recordId ?? "store"} {...props} section={storeSection} onSectionChange={section=>navigate('inputs',section)}/>;if(view==='tea-inputs')page=<TeaInputsPage key="tea" {...props}/>;if(view==='workers')page=<DailyAttendancePage {...props}/>;if(view==='recruitment')page=<RecruitmentPage {...props} openRegister={team=>{setRegisterTeam(team);navigate('register');}}/>;if(view==='register')page=<RegisterPage {...props} initialTeam={registerTeam}/>;if(view==='tea')page=<TeaPage {...props}/>;if(view==='payroll')page=<PayrollPage {...props} initialTab={payrollTab}/>;if(view==='rates')page=<RatesPage {...props}/>;if(view==='expenses')page=<ExpensesPage {...props}/>;if(view==='production')page=<ProductionPage {...props} initialTab={recordTarget.productionTab} openCoffee={()=>navigate('coffee')} openHass={()=>navigate('hass')}/>;if(view==='reports')page=<ReportsPage key={actor.id} />;if(view==='audit')page=<AuditPage {...props}/>;if(view==='settings')page=<SettingsPage {...props} onNavigate={openAttention} onCredentialsChanged={()=>fetchLive(false)}/>;
   if (view === 'receipt-book' && hasRole(actor,'director','manager','clerk')) page = <ReceiptBook state={state} dispatch={dispatch}/>;
   const content = loading ? (
     <div className="loading-screen"><LoaderCircle size={28} className="spin"/><strong>Opening your estate</strong><span>Bringing your records together…</span></div>

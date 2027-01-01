@@ -13,13 +13,13 @@ export function eggCount(trays: number, loose: number) {
   return total;
 }
 
-export function eggLabel(count: number) {
+export function eggLabel(count: number, showTotal = true) {
   const eggs = number(count, 3) + (count === 1 ? ' egg' : ' eggs');
   if (count < EGGS_PER_TRAY || !Number.isInteger(count)) return eggs;
   const trays = Math.floor(count / EGGS_PER_TRAY);
   const loose = count % EGGS_PER_TRAY;
   return number(trays) + (trays === 1 ? ' tray' : ' trays') +
-    (loose ? ' + ' + loose + ' loose' : '') + ' (' + eggs + ')';
+    (loose ? ' + ' + loose + ' loose' : '') + (showTotal ? ' (' + eggs + ')' : '');
 }
 
 // Rebuild the carry from approved movements. A late approval or correction

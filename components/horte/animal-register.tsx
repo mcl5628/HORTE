@@ -10,7 +10,7 @@ import { approvedValue, dayTotal, sessionIndex } from '@/lib/animal-production';
 import { movements, type LivestockEntry } from '@/lib/livestock';
 import { EGGS_PER_TRAY, eggLabel, eggStockThrough } from '@/lib/eggs';
 import type { EggSelection } from './egg-collection';
-import { money, number, prettyDate, todayKampala } from '@/lib/format';
+import { number, prettyDate, todayKampala } from '@/lib/format';
 import type { PageProps } from '@/lib/types';
 import { Badge, Button, Empty, Field, Help, Input, Modal, Panel, Select, Stat, Submit } from './ui';
 
@@ -114,7 +114,7 @@ function AnimalForm({ edit, close, props, registerToday }: { edit: Edit; close: 
   </Modal>;
 }
 
-export function AnimalRegister({ props, species, analyse, invoice }: { props: Props; species: Species; analyse: (id: string) => void; invoice: (id: string) => void }) {
+export function AnimalRegister({ props, species, analyse, invoice }: { props: Props; species: Species; analyse: (id: string) => void; invoice?: (id: string, date: string) => void }) {
   const [today, setToday] = useState(todayKampala);
   useEffect(() => {
     const update = () => setToday(todayKampala());
@@ -177,9 +177,9 @@ export function AnimalRegister({ props, species, analyse, invoice }: { props: Pr
           .sort((a,b) => b.date.localeCompare(a.date) || b.recordedAt.localeCompare(a.recordedAt))
           .map(e => <div key={e.id}><strong>{prettyDate(e.date)} · {movements[e.kind]}</strong>
             <AnimalDetails entry={e}/>
-            {e.kind === 'sale' && <div>{e.buyer} · {money(e.total!)} · {reversalFor(entries,e.id)?.status === 'approved'
+            {e.kind === 'sale' && <div>{reversalFor(entries,e.id)?.status === 'approved'
               ? <span>{saleReference(e)} · Reversed · {reversalFor(entries,e.id)?.note}</span>
-              : <Button variant="secondary" onClick={() => invoice(saleReference(e))}>{saleReference(e)}</Button>}</div>}
+              : invoice && <Button variant="secondary" onClick={() => invoice(e.id,e.date)}>{saleReference(e)}</Button>}</div>}
             {e.departureId ? <div>{reversalFor(entries,e.departureId)?.status === 'approved' ? 'Exemption voided' : 'Not applicable after departure'}</div> : e.quantity != null && !e.profile && <div>{e.product === 'eggs' ? eggLabel(e.quantity) : number(e.quantity,3) + ' ' + (e.product === 'milk' ? 'L' : e.product)}</div>}
             <p>{e.note}</p></div>)}
       </div>

@@ -32,7 +32,7 @@ function farm() {
   const approve = (id: string, actor = manager) => act(actor, 'review', { id, decision: 'approve' });
   const reject = (id: string) => act(manager, 'review', { id, decision: 'reject', reason: 'Correction needed' });
   const summary = () => livestockSummary(state.livestockEntries);
-  const alerts = (a: Actor) => buildAttention(state,a,new Date(today+'T12:00:00+03:00')).filter(item => item.view === 'livestock');
+  const alerts = (a: Actor) => buildAttention(state,a,new Date(today+'T12:00:00+03:00')).filter(item => item.id.startsWith('livestock-'));
   return { act, record, approve, reject, summary, alerts, read: () => state };
 }
 const production = { kind: 'production', product: 'milk', quantity: 4.125 };
@@ -614,6 +614,22 @@ test('livestock rolls over by source day while keeping current reviews separate'
   assert.equal(previousWeekDrafts(f.read(),manager,monday).length,0);
 });
 
+test('farm approvals and sale approvals open their own registers even when pending together',()=>{
+  const f=farm();
+  morning(f);
+  const saleId=f.record(sale);
+  const farmId=f.record({...cow,code:'UG-OTHER'});
+  const alerts=f.alerts(manager);
+  assert.equal(alerts.length,2);
+  const financial=alerts.find(item=>item.view==='production')!;
+  assert.equal(financial.target?.productionTab,'Livestock sales');
+  assert.deepEqual(financial.recordIds,[saleId]);
+  assert.deepEqual(alerts.find(item=>item.view==='livestock')?.recordIds,[farmId]);
+  const drafts=previousWeekDrafts(f.read(),manager,new Date('2026-12-21T09:00:00+03:00'));
+  assert.equal(drafts.find(item=>item.sourceId===saleId)?.view,'production');
+  assert.equal(drafts.find(item=>item.sourceId===farmId)?.view,'livestock');
+});
+
 test('an earlier livestock handover retains the director review and reserved proceeds',()=>{
   const f=farm();
   morning(f);
@@ -623,7 +639,12 @@ test('an earlier livestock handover retains the director review and reserved pro
   const draft=previousWeekDrafts(f.read(),director,monday).find(d=>d.sourceId===id)!;
   assert.equal(draft.target.recordId,id);
   assert.equal(draft.amount,3000);
-  assert.equal(buildAttention(f.read(),director,monday).some(i=>i.id==='livestock-review'),false);
+  assert.equal(draft.view,'production');
+  const handover = f.alerts(director).find(a=>a.id==='livestock-handovers')!;
+  assert.equal(handover.view,'production');
+  assert.equal(handover.target?.productionTab,'Handovers');
+  assert.equal(handover.target?.recordId,id);
+  assert.equal(buildAttention(f.read(),director,monday).some(i=>i.id==='livestock-handovers'),false);
   assert.equal(f.summary().pendingHandover,3000);
   f.act(director,'receive',{id,decision:'approve'});
   assert.equal(previousWeekDrafts(f.read(),director,monday).length,0);
@@ -636,6 +657,9 @@ test('only the named manager can acknowledge sales and buyer payments, including
   const id = f.record(sale);
   assert.equal(f.summary().held, 0);
   assert.equal(f.summary().awaiting, 4000);
+  const saleAlert = f.alerts(manager).find(a=>a.id==='livestock-sales')!;
+  assert.equal(saleAlert.view,'production');
+  assert.equal(saleAlert.target?.productionTab,'Livestock sales');
   assert.equal(f.alerts(manager).length, 1);
   assert.equal(f.alerts(other).length, 0);
   assert.throws(() => f.approve(id,other));
@@ -763,13 +787,17 @@ test('approved sessions add stock exactly once and curves preserve missing, zero
   assert.throws(() => f.record(am));
   assert.throws(() => f.record(pm),/zero/);
   const curves = () => curveData(f.read().livestockEntries!,'cattle',date,today).rows;
+  const approved = () => curveData(f.read().livestockEntries!,'cattle',date,today).periodTotals.get(animalId);
   assert.equal(curves()[0].values[animalId], null);
+  assert.deepEqual(approved(),{quantity:4.125,partialDays:1});
   assert.equal(f.summary().stock.milk,4.125);
   const mistake = f.record({...pm,quantity:25});
   assert.equal(curves()[0].herd,null);
+  assert.deepEqual(approved(),{quantity:4.125,partialDays:1});
   f.reject(mistake);
   f.approve(f.record({...pm,note:'No milk'}));
   assert.equal(curves()[0].herd,4.125);
+  assert.deepEqual(approved(),{quantity:4.125,partialDays:0});
   assert.throws(() => f.record({kind:'change',animalId,date,stage:'dry',note:'Dry period'}));
   f.approve(f.record({kind:'change',animalId,date:'2026-12-18',stage:'dry',note:'Dry period'}));
   assert.throws(() => f.record({...am,date:'2026-12-19'}));

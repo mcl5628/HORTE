@@ -2,9 +2,9 @@
 
 import { useState } from 'react';
 import { AlertTriangle, Bird, ClipboardCheck, CookingPot, Download, PackagePlus, Plus, Sprout, Warehouse, Wheat } from 'lucide-react';
-import { PoultryPlan } from './poultry-plan';
+import { PoultryPlan, RationDialog, type RationTarget } from './poultry-plan';
 import { stages } from '@/lib/animals';
-import { feedBalances, feedForecast, feedPerformance, feedKg, feedingBatches, feedingTaken, feedRegisterCsv, feedingSessions, feedTitle, type FeedEntry } from '@/lib/feed';
+import { feedBalances, feedForecast, feedPerformance, feedKg, feedingBatches, feedingTaken, feedRegisterCsv, feedingSessions, feedTitle, rationCoverage, type FeedEntry } from '@/lib/feed';
 import { exportCSV, mondayOf, money, number, prettyDate, todayKampala } from '@/lib/format';
 import { inputLedger } from '@/lib/tea-inputs';
 import { Foods } from './foods';
@@ -55,9 +55,13 @@ function FeedStore(props: PageProps) {
   const [status, setStatus] = useState('');
   const [kind, setKind] = useState('');
   const [day, setDay] = useState(recordId?.startsWith('feed_day_') ? recordId.slice(9) : today);
+  const [ration, setRation] = useState<RationTarget>();
   const valid = !!day && day <= today;
-  const batches = valid ? feedingBatches(state, day) : [];
   const current = feedingBatches(state, today);
+  const coverage = rationCoverage(current);
+  const uncovered = current.filter(b => !b.plan);
+  const batches = day === today ? current : valid ? feedingBatches(state, day) : [];
+  const missing = batches.filter(b => !b.plan);
   const stock = feedForecast(state, today);
   const week = mondayOf(today);
   const count = entries.find(e => e.kind === 'count' && e.status !== 'cancelled' && e.date >= week);
@@ -79,12 +83,15 @@ function FeedStore(props: PageProps) {
     </PageHeading>
     <div className="stat-grid tea-inputs-stats">
       <Stat label="Poultry feed" value={kg(stock.reduce((n,s) => n + s.availableKg,0))} note="Available" icon={<Bird size={18}/>}/>
-      <Stat label="Planned today" value={kg(current.reduce((n,b) => n + b.dailyKg,0))} note={current.filter(b=>b.plan).length + ' of ' + current.length + ' batches covered'} icon={<Warehouse size={18}/>}/>
+      <Stat label={uncovered.length ? 'Planned today (partial)' : 'Planned today'} value={kg(current.reduce((n,b) => n + b.dailyKg,0))}
+        note={current.length - uncovered.length + ' of ' + current.length + ' batches covered' +
+          (uncovered.length ? ' · ' + number(uncovered.reduce((sum,b) => sum + b.count,0)) + ' birds need a ration' : '')} icon={<Warehouse size={18}/>}/>
       <Stat label="Low stock" value={stock.filter(s => s.low).length} note="Reorder level or ≤ 3 days left" icon={<AlertTriangle size={18}/>}/>
       <Stat label="Awaiting approval" value={entries.filter(e => e.status === 'pending').length}
         note={entries.filter(e => e.status === 'returned').length + ' returned for correction'} icon={<ClipboardCheck size={18}/>}/>
     </div>
-    {manager && <PoultryPlan {...props}/>}
+    {manager && <PoultryPlan {...props} coverage={coverage} onSet={setRation}/>}
+    {manager && ration && <RationDialog {...props} target={ration} close={() => setRation(undefined)}/>}
     <Panel>
       <div className="toolbar">
         <h2>Daily feeding</h2>
@@ -93,11 +100,16 @@ function FeedStore(props: PageProps) {
       </div>
       {!valid ? <Help>Choose a date up to today.</Help> : !batches.length ?
         <Empty title="No active poultry batches" description="Register birds in Livestock and approve the batch before recording feeding."/> : <>
-        {batches.some(b => !b.plan) && <Help tone="warning">Manager ration needed for {batches.filter(b=>!b.plan).map(b=>b.label).join(', ')}.</Help>}
+        {!!missing.length && <Help tone="warning">The daily total excludes batches without a ration. The manager can set one for each missing growth stage.</Help>}
         {!hasStock && !!due && <Help tone="warning">No approved, unexpired feed is available on this date.</Help>}
         <div className="table-wrap"><table className="data-table">
           <thead><tr><th>Batch</th><th>Session</th><th>Planned feed</th><th>Expected</th><th>Recorded</th><th>Difference</th><th>Status</th></tr></thead>
-          <tbody>{slots.map(({batch,session,entry,expectedKg}) => {
+          <tbody>{missing.map(batch => <tr key={batch.id}>
+            <td><strong>{batch.label}</strong><small>{batch.count} · {stages[batch.stage]}</small></td>
+            <td colSpan={6}><Badge tone="amber">No ration</Badge>{manager && <> <Button variant="secondary" disabled={busy}
+              onClick={() => setRation({ stage: batch.stage, date: day })}>Set ration for {stages[batch.stage]}</Button></>}</td>
+          </tr>)}
+          {slots.map(({batch,session,entry,expectedKg}) => {
             const actual = entry?.batchId ? feedKg(entry.lines) : undefined;
             const expected = entry?.expectedKg ?? expectedKg;
             return <tr key={batch.id + session}>
@@ -112,7 +124,7 @@ function FeedStore(props: PageProps) {
         </table></div>
       </>}
     </Panel>
-    {!manager && <PoultryPlan {...props}/>}
+    {!manager && <PoultryPlan {...props} coverage={coverage} onSet={setRation}/>}
     <Panel>
       <div className="toolbar"><h2>Week from {prettyDate(week)}</h2>
         {count ? <Button variant="secondary" onClick={() => select(count)}>Stock count · {labels[count.status]}</Button>

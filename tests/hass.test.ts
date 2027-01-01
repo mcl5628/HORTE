@@ -3,7 +3,11 @@ import { withFieldWorkers } from './input-attendance';
 import assert from 'node:assert/strict';
 import { applyAction, emptyState } from '../lib/domain';
 import { hassCanApprove, hassCanRecord, hassSummary } from '../lib/hass';
-import { cropStock } from '../lib/crop-stock';
+import { managerLedger } from '../lib/coffee-sales';
+import { buildAnalytics } from '../lib/analytics';
+import { enterpriseSales } from '../lib/enterprise-sales';
+import { receiptBook, salesDocument } from '../lib/sales-receipt';
+import { cropStock, hassStockReport, harvestRegister } from '../lib/crop-stock';
 import { estateStock, teaInputSummary } from '../lib/tea-inputs';
 import { previousWeekDrafts } from '../lib/drafts';
 import { buildAttention } from '../lib/attention';
@@ -37,9 +41,78 @@ test('Hass sales use approved grade kilograms once, without adding crates or fru
   const s=approve(draft);
   assert.deepEqual(cropStock(s,clerk.today!).map(r=>[r.product,r.available,r.unit]),[['Grade A',140.5,'kg']]);
   assert.throws(()=>act(s,'production.save',{...harvestPayload,crop:'hass'}),/already has a harvest/);
-  const sale={date:harvestPayload.date,crop:'hass',product:'Grade A',quantity:10,unit:'kg',price:2000,buyer:'Buyer',reference:'H1'};
-  assert.throws(()=>act(s,'sale.save',{...sale,unit:'crates'}),/Insufficient stock/);
-  assert.equal(cropStock(act(s,'sale.save',sale),clerk.today!)[0].available,130.5);
+  assert.equal(harvestRegister(s)[0].id,s.hassEntries![0].id);
+  assert.throws(()=>save(s,'harvest',{quantity:150}),/Duplicate/);
+  const rejected=approve(save(s,'harvest',{grade:'Rejected',quantity:20}),1);
+  const summary=hassSummary(rejected,harvestPayload.date,clerk.today!);
+  assert.deepEqual([summary.harvestedKg,summary.rejectedKg],[160.5,20]);
+  assert.equal(cropStock(rejected,clerk.today!).length,1);
+  assert.throws(()=>act(rejected,'hass.price',{effectiveFrom:harvestPayload.date,product:'Rejected',unit:'kg',price:500},manager),/saleable/);
+  for (const changes of [{unit:'crates'},{unit:'fruit'},{product:'Rejected'},{product:' REJECTED '},{quantity:140.501},{date:'2026-12-14'},{product:'Grade B'}])
+    assert.throws(()=>act(rejected,'sale.save',{...invoice,...changes}),/Insufficient stock|Rejected fruit/);
+});
+
+const date=harvestPayload.date;
+const price={product:'Grade A',unit:'kg',effectiveFrom:date,price:2000};
+const invoice={date,crop:'hass',product:'Grade A',quantity:10,unit:'kg',price:2000,buyer:'Buyer',buyerPhone:'0700000001',buyerAddress:'Town'};
+const priced=()=>act(approve(save(emptyState(),'harvest')),'hass.price',price,manager);
+
+test('Hass payments go directly to the director, with stock reserved and receipts locked until confirmed',()=>{
+  let s=priced();
+  const sale={...invoice,priceId:s.hassPrices![0].id,method:'mobile',amount:15000,paymentReference:'HA-P1'};
+  for(const changes of [{priceId:'fake'},{price:4000},{managerEmail:manager.email},{buyerPhone:''},{buyerAddress:''},{amount:20001}])
+    assert.throws(()=>act(s,'sale.save',{...sale,...changes}));
+  s=act(s,'sale.save',sale);
+  const id=s.sales[0].id;
+  const review={id:s.hassTransactions![0].id,decision:'approve'};
+  assert.equal(receiptBook(s,'numbered')[0].stamp,'Pending');
+  assert.equal(enterpriseSales(s,date,date,date).total,0);
+  assert.equal(cropStock(s,date)[0].available,130.5);
+  assert.equal(hassStockReport(s,date,date)[0].reserved,10);
+  assert.throws(()=>act(s,'receipt.print',{id,receiptSerial:1,received:0}),/cannot be printed/);
+  assert.throws(()=>act(s,'sale.save',{...sale,paymentReference:'H2'}),/Matching/);
+  assert.throws(()=>act(s,'sale.save',{...sale,quantity:130.501}),/Insufficient stock/);
+  assert.equal(buildAttention(s,director,NOW).find(e=>e.id==='hass-receipts')?.target?.recordId,review.id);
+  assert.equal(previousWeekDrafts(s,director,new Date('2026-12-22T07:00:00Z')).find(d=>d.sourceId===review.id)?.view,'production');
+  assert.throws(()=>act(s,'sale.review',review,manager),/director/);
+  assert.throws(()=>act(s,'sale.review',review,clerk),/role/);
+  const refused=act(s,'sale.review',{...review,decision:'reject',reason:'Wrong buyer'},director);
+  assert.equal(cropStock(refused,date)[0].available,140.5);
+  assert.equal(receiptBook(refused,'numbered')[0].stamp,'Void');
+  s=act(s,'sale.review',review,director);
+  assert.throws(()=>act(s,'sale.review',review,director),/pending/);
+  assert.equal(cropStock(s,date)[0].available,130.5);
+  assert.equal(salesDocument(s,s.sales[0]).approvedBy,director.name);
+  assert.equal(salesDocument(s,s.sales[0]).balance,5000);
+  assert.equal(managerLedger(s).held,0);
+  const collection={date:clerk.today,id,amount:5000,method:'cash',reference:'HA-P2'};
+  assert.throws(()=>act(s,'sale.collect',{...collection,reference:'HA P1'}),/reference/);
+  s=act(s,'sale.collect',collection);
+  assert.throws(()=>act(s,'sale.collect',{...collection,reference:'HA-P3'}),/pending/);
+  assert.equal(enterpriseSales(s,date,clerk.today!,clerk.today!).due,0);
+  s=act(s,'sale.review',{...review,id:s.hassTransactions!.at(-1)!.id},director);
+  assert.equal(managerLedger(s).held,0);
+  assert.equal(salesDocument(s,s.sales[0]).payments.length,2);
+  assert.equal(enterpriseSales(s,date,date,clerk.today!).collected,15000);
+  assert.equal(enterpriseSales(s,clerk.today!,clerk.today!,clerk.today!).collected,5000);
+  assert.equal(hassStockReport(s,clerk.today!,clerk.today!)[0].opening,130.5);
+  assert.equal(receiptBook(s,'numbered').length,1);
+  const first=buildAnalytics(s,date,date,NOW);
+  assert.equal(first.hass.paidToDirector,15000);
+  assert.equal(first.hass.stock[0].closing,130.5);
+  assert.equal(buildAnalytics(s,clerk.today!,clerk.today!,NOW).hass.paidToDirector,5000);
+});
+
+test('Hass credit sale retains its quoted price and voiding restores only on the void date',()=>{
+  let s=priced();
+  s=act(s,'sale.save',{...invoice,priceId:s.hassPrices![0].id,quantity:18.125});
+  s=act(s,'hass.price',{...price,price:3000},manager);
+  s=act(s,'sale.review',{id:s.hassTransactions![0].id,decision:'approve'},director);
+  assert.equal(s.sales[0].total,36250);
+  s=act(s,'sale.void',{id:s.sales[0].id,reason:'No delivery',stockVerified:true},manager);
+  assert.equal(hassStockReport(s,date,date)[0].closing,122.375);
+  assert.equal(hassStockReport(s,clerk.today!,clerk.today!)[0].closing,140.5);
+  assert.equal(enterpriseSales(s,date,date,clerk.today!).total,36250);
 });
 
 test('Hass input and harvest are separate saved records; only approved entries reach reports', () => {

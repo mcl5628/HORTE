@@ -23,7 +23,7 @@ export function estateSchedule(state: EstateState, today: string) {
 export type SettingsNavigate = (view: string, target?: AttentionTarget) => void;
 export type SuspensionWarning = {
   detail: string;
-  view?: 'livestock' | 'payroll';
+  view?: 'production' | 'payroll';
   target?: AttentionTarget;
 };
 
@@ -75,31 +75,33 @@ export function suspensionWarnings(state: EstateState, member: Member): Suspensi
     });
   }
 
-  const entries = state.livestockEntries ?? [];
-  const holderIds = new Set<string>(member.assignedAt ? [] : [email]);
-  if (member.authUserId) holderIds.add(member.authUserId);
-  for (const entry of entries) {
-    if (!member.assignedAt && entry.status === 'approved' && entry.managerId === email && entry.reviewedBy) holderIds.add(entry.reviewedBy);
-  }
-  const {holders} = livestockSummary(entries);
-  for (const id of holderIds) {
-    const holder = holders.get(id);
-    if (holder && holder.held > 0) warnings.push({
-      detail: 'Livestock proceeds held · ' + money(holder.held) +
-        (holder.pending ? ' (includes ' + money(holder.pending) + ' pending handover or refund)' : ''),
-      view:'livestock',
-    });
-  }
-  for (const entry of entries) {
-    if (entry.status === 'pending' && entry.managerId && holderIds.has(entry.managerId) && entry.amount) {
-      warnings.push({detail: 'Buyer payment awaiting confirmation · ' + money(entry.amount) +
-        ' · ' + (entry.reference || entry.buyer || entry.date), view:'livestock'});
+  for (const coffee of [false,true]) {
+    const entries = (coffee ? state.coffeeTransactions : state.livestockEntries) ?? [];
+    const holderIds = new Set<string>(member.assignedAt ? [] : [email]);
+    if (member.authUserId) holderIds.add(member.authUserId);
+    for (const entry of entries) {
+      if (!member.assignedAt && entry.status === 'approved' && entry.managerId === email && entry.reviewedBy) holderIds.add(entry.reviewedBy);
+    }
+    const {holders} = livestockSummary(entries);
+    for (const id of holderIds) {
+      const holder = holders.get(id);
+      if (holder && holder.held > 0) warnings.push({
+        detail: (coffee?'Coffee':'Livestock')+' proceeds held · ' + money(holder.held) +
+          (holder.pending ? ' (includes ' + money(holder.pending) + ' pending handover or refund)' : ''),
+        view:'production', target:{productionTab:'Handovers',...(coffee && {recordId:'coffee-custody'})},
+      });
+    }
+    for (const entry of entries) {
+      if (entry.status === 'pending' && entry.managerId && holderIds.has(entry.managerId) && (entry.amount || entry.coffeeInvoice)) {
+        warnings.push({detail: (entry.amount ? 'Buyer payment awaiting confirmation · ' + money(entry.amount) : 'Coffee credit sale awaiting approval') +
+          ' · ' + (entry.reference || entry.buyer || entry.date), view:'production', target:{productionTab:coffee?'Crop sales':'Livestock sales',recordId:entry.id,weekStart:mondayOf(entry.date)}});
+      }
     }
   }
   const pending = [
     ...(state.foodEntries ?? []), ...(state.foodDailyReports ?? []), ...(state.feedEntries ?? []),
     ...(state.teaInputEntries ?? []), ...(state.coffeeEntries ?? []), ...(state.hassEntries ?? []),
-    ...entries.filter(e => !e.managerId && e.kind !== 'handover' && e.kind !== 'reversal'),
+    ...(state.livestockEntries || []).filter(e => !e.managerId && e.kind !== 'handover' && e.kind !== 'reversal'),
   ].filter(entry => entry.status === 'pending').length + state.expenses.filter(e => !e.approvedAt).length;
   if (pending) warnings.push({detail: pending + (pending === 1 ? ' operational record awaits' : ' operational records await') + ' manager review.'});
   return warnings;

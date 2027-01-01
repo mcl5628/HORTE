@@ -2,6 +2,22 @@
 
 Open **Livestock** to manage cattle, chickens, milk and eggs. Use **People & attendance** for permanent staff. The director can choose Cattle attendant or Poultry attendant in the staff register. Job titles do not grant account permissions.
 
+## Reviewing a week
+
+**Livestock → Overview** and **Analytics** open on the selected week in Uganda time, from Monday through today for the current week. Use **Custom period** for other dates. Expand **Activity & approvals** to review stock, animal and production records. The heading shows pending entries even when closed. **Production & stock movements** shows quantities sold so stock can be reconciled.
+
+## Production & sales
+
+- **Overview** shows sales by enterprise and dated collections. The manager balance covers livestock proceeds. Crop payments remain in the crop register.
+- **Crop production** and **Crop sales** contain the harvest, sales and buyer collection registers for crops.
+- **Selling prices** lets the manager set livestock prices, including prices per tray of eggs and individual animal or batch prices.
+- **Livestock sales** shows live stock available after reservations. Use **Record sale** for a new invoice. Sales, payments and reversals appear in the review list. Change the status filter to see approved or rejected records. Search by buyer, phone, reference, tag or product to find approved invoices.
+- **Handovers** records payments to the director and their acknowledgements. The director can also resolve funds held by inactive managers here.
+
+Overview, Livestock sales and Handovers share a reporting period. The separate **Receipt book** keeps the existing number sequence for all sales.
+
+Sales are listed by invoice date. Choose the original sale period to record a payment on an older invoice. Collections and director receipts count on their own transaction dates. Payment and stock checks always use the full ledger, including outstanding balances and carried stock.
+
 ## Starting the register
 
 1. The clerk opens **Livestock → Cattle → Register cattle**. Enter the ear tag, optional name, category, breed, date of birth or estimated age, and description. Under **Poultry**, register each batch using a batch ID and headcount. For **Born or hatched here**, enter the actual birth or hatch date, even if registration happened later. Use a separate batch for each hatch date. Check **Age today** before sending the entry to the manager.
@@ -31,8 +47,8 @@ For an animal sale or loss, select the ear tag or batch. A sold cow or depleted 
 ## Reading the balances
 
 - **Approved sales** includes credit sales and excludes entries awaiting review.
-- **Buyers owe** shows the portion still available to collect on approved sales. Reported payments awaiting manager confirmation are shown separately.
-- **Held by managers** includes confirmed receipts less handovers acknowledged by the director. A pending handover remains in this figure and cannot be handed over again.
+- **Still to collect** shows the portion still available to collect on approved sales. Reported payments awaiting manager confirmation are shown separately.
+- **Manager cash balance** appears on **Production & sales → Overview** and **Handovers** for every week and custom period. Cash held includes earlier proceeds still outstanding at the end of the selected dates. Pending handovers stay in this balance until the director confirms receipt. When the period ends today, **Available for handover** excludes pending handovers, funds reserved for refunds and funds with inactive managers.
 - Stock and money balances carry forward. The weekly production figures cover Monday through Sunday.
 
 For example, a sale of five litres at UGX 2,000 per litre totals UGX 10,000. After the manager confirms UGX 6,000, the buyer owes UGX 4,000. If the clerk records the remaining UGX 4,000, that amount moves to awaiting confirmation. The manager's balance reaches UGX 10,000 when the second receipt is confirmed.
@@ -43,4 +59,4 @@ When the manager actually sends money to the director, the manager can record a 
 
 Reject an incorrect pending entry with a reason, then submit the corrected entry. Rejected records remain in the activity history and release any reserved quantity or money. Confirmed entries are locked. Check the buyer, quantity, amount and receipt reference before confirming.
 
-The livestock register is separate from crop sales, weekly funding, wage cash and expense payments. Record each livestock sale only once in **Livestock**. No sale automatically funds estate spending.
+The livestock register is separate from crop sales, weekly funding, wage cash and expense payments. Record each livestock sale only once in **Production & sales → Livestock sales**. No sale automatically funds estate spending.

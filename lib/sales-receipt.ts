@@ -1,3 +1,4 @@
+import { activeInvoice, pendingCropPayment, pendingCropPayments } from './coffee-sales';
 import { EGGS_PER_TRAY } from './eggs';
 import { reversalFor } from './livestock-ledger';
 import { livestockSummary, livestockUnits, products, type LivestockEntry, type Product } from './livestock';
@@ -6,20 +7,20 @@ import { pageLabel, pageNumber } from './receipt-numbers';
 
 export type SoldItem = LivestockEntry | Sale;
 type Payment = { date: string; amount: number; method?: string; reference?: string };
-type Source = Pick<EstateState, 'audit' | 'livestockEntries'>;
+type Source = Pick<EstateState, 'audit' | 'livestockEntries' | 'coffeeTransactions' | 'hassTransactions'>;
 
 // Older crop sales keep their dated collections in the audit trail. The sale's
 // received amount remains authoritative if some historical detail is missing.
 function cropPayments(state: Source, sale: Sale) {
   const payments: Payment[] = [];
   for (const event of state.audit) {
-    if (event.action !== 'sale.collect') continue;
+    if (event.action !== 'sale.review' && event.action !== 'sale.collect') continue;
     try {
       const detail = JSON.parse(event.detail);
       const item = detail?.context;
       if (detail?.after?.id === sale.id && Number.isSafeInteger(item?.amount) && item.amount > 0 &&
           typeof item.reference === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.date))
-        payments.push({ amount: item.amount, reference: item.reference, date: item.date });
+        payments.push({ amount: item.amount, reference: item.reference, date: item.date, ...(item.method && {method:item.method}) });
     } catch { /* Older activity descriptions may be plain text. */ }
   }
   return payments.reduce((sum, p) => sum + p.amount, 0) === sale.received ? payments : [];
@@ -49,10 +50,10 @@ function saleSummary(sale: SoldItem, received: number, pending: number, stamp?: 
     issuedBy:livestock ? sale.recordedName : sale.issuedBy, date: sale.date, buyer: sale.buyer, item, quantity, unit, price, total,
     buyerPhone: sale.buyerPhone, buyerAddress: sale.buyerAddress, received, pending, balance,
     saleReference: livestock || sale.reference === saleReference(sale) ? undefined : sale.reference,
-    approvedBy: livestock ? sale.reviewedName : undefined };
+    approvedBy: livestock ? sale.reviewedName : sale.approvedByName };
 }
 
-type BookSource = Pick<EstateState, 'sales' | 'livestockEntries'>;
+type BookSource = Pick<EstateState, 'sales' | 'livestockEntries' | 'coffeeTransactions' | 'hassTransactions'>;
 export type BookFilter = {
   query: string; product: 'all' | Sale['crop'] | Product; status: 'all' | 'Paid in full' | 'Part paid' | 'Unpaid' | PageStamp;
   from: string; to: string;
@@ -62,7 +63,10 @@ export type BookFilter = {
 // to the document preview so browsing the book never scans the audit log per row.
 export function receiptBook(state: BookSource, scope: 'active' | 'numbered' | 'archive' = 'active') {
   const include = (sale: SoldItem) => scope === 'active' || Boolean(sale.receiptSerial) === (scope === 'numbered');
-  const crops = state.sales.filter(include).map(sale => ({ sale, product: sale.crop, ...saleSummary(sale, sale.received, 0) }));
+  const pendingCrop=pendingCropPayments(state);
+  const crops = state.sales.filter(s => include(s) && (scope !== 'active' || activeInvoice(s)))
+    .map(sale => ({ sale, product: sale.crop, ...saleSummary(sale, sale.received, pendingCrop.get(sale.id) || 0,
+      (sale.hassStatus ?? sale.coffeeStatus) === 'pending' ? 'Pending' : !activeInvoice(sale) ? 'Void' : undefined, sale.voided?.reason || sale.rejectionReason || (sale.hassStatus==='pending'?'Awaiting director confirmation.':undefined)) }));
   const entries = state.livestockEntries ?? [];
   const livestock = livestockSummary(entries).sales.filter(({sale}) => include(sale)).map(({ sale, confirmed, pending }) =>
     ({ sale, product: sale.product!, ...saleSummary(sale, confirmed, pending) }));
@@ -90,7 +94,7 @@ export function filterReceiptBook(rows: ReturnType<typeof receiptBook>, filter: 
 }
 
 export function wasPrinted(state: Pick<EstateState,'audit'>, sale: SoldItem, received: number) {
-  return !!sale.receiptSerial && state.audit.some(event => {
+  return state.audit.some(event => {
     if (event.action !== 'receipt.print') return false;
     try {
       const {after} = JSON.parse(event.detail);
@@ -115,6 +119,9 @@ export function salesDocument(state: Source, sale: SoldItem) {
         method: e.method === 'mobile' ? 'Mobile Money' : e.method === 'cash' ? 'Cash' : undefined });
     }
   } else {
+    pending = pendingCropPayment(state,sale.id);
+    if (!sale.voided && !activeInvoice(sale)) throw new Error('Only approved invoices can be printed.');
+    if (sale.voided) throw new Error('A void invoice cannot be printed.');
     received = sale.received;
     payments.push(...cropPayments(state, sale));
   }

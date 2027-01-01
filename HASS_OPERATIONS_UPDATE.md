@@ -42,14 +42,19 @@ Available categories are **Fertilizer, Chemical, Organic manure, Irrigation, See
 
 Record the date, Hass block, crop description, harvested kilograms, source reference, and grade. Optionally add Hass variety, fruit count, number of crates/boxes, collection destination and field notes. Each harvest receives a permanent internal batch ID. All weights are actual field harvest figures, not estimates.
 
-## Reports, export and accounting boundaries
+## Stock and sales
 
-Select a date range to show **approved-only harvested kilograms, inputs, crate/fruit counts and harvest totals by block**. Pending, returned and cancelled records remain visible in the searchable ledger but do not enter approved report totals. Block totals combine differences in capitalisation and spacing. After editing the dates, choose **Generate report** to enable **Export approved CSV**. The CSV includes the record ID, harvest batch ID, product lot, application method and variety. Search the ledger by batch ID, product lot or book reference.
+Use a separate source-book line for each load of the same grade from a block on the same date. A different weight alone cannot create a second load on the same line. Record rejected kilograms under **Rejected**. They count toward the harvest and are excluded from saleable kilograms.
 
-Manager approval deducts a linked input from the shared Store. Pending, returned and cancelled applications leave stock unchanged. Recording a harvest does not create a sale, expense, revenue or payroll entry. Use **Expenses** for financial purchases and **Production & Sales** for actual sales. This prevents duplicate accounting.
+The manager sets a price per kilogram for each saleable grade in **Production & sales → Selling prices**. The clerk selects the available grade in **Crop sales** and records the buyer’s name, phone, address and payment to the director. A pending sale reserves stock and a receipt page. The director confirms the sale and amount received or rejects the entry with a reason. Confirmed payments update the numbered receipt. Further instalments use **Record collection** on that invoice. No Hass payment belongs in a manager handover.
 
-## Technical notes and verification
+## Reports and export
 
-- Saves use the existing SQLite `estate_records` table as a new JSON collection, `hassEntries`. It is initialised automatically; **no schema migration, reset or new dependency** is needed.
+The selected week opens by default. **Custom period** changes the report, searchable ledger and export dates together. **Export approved CSV** includes approved source entries and stock by grade. Earlier manual kilogram balances appear separately in the reconciliation. Crate and fruit counts do not increase available kilograms.
+
+Manager approval deducts a linked input from the shared Store. Pending, returned and cancelled applications leave stock unchanged. Recording a harvest does not create a sale, expense, revenue or payroll entry.
+
+## Storage
+
+- SQLite and hosted estates use the existing record collections for `hassEntries`, `hassPrices`, `hassTransactions` and shared sales. Existing records are retained.
 - These records are read from the same signed-in estate database as Tea, Coffee, Foods, Payroll and Analytics.
-- Automated verification performed: **259 tests passed** including 7 Hass-specific domain tests and 1 Hass-authenticated SQLite API/restart test. TS/TSX source syntax and CSS parsing checks also passed. Full production Next.js build and interactive Windows browser testing were not available in this environment; confirm the new page on your machine before relying on it for field operations.

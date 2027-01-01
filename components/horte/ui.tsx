@@ -1,10 +1,23 @@
 'use client';
 import { ReactNode, ButtonHTMLAttributes, InputHTMLAttributes, SelectHTMLAttributes } from 'react';
-import { X, Search, LoaderCircle, Plus } from 'lucide-react';
+import { X, Search, LoaderCircle, Plus, ChevronDown } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 export function Button({ children, variant = 'primary', className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'ghost' | 'danger' }) { return <button className={`btn btn-${variant} ${className}`} {...props}>{children}</button>; }
 export function IconButton({ children, className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement>) { return <button className={`icon-button ${className}`} {...props}>{children}</button>; }
 export function Panel({ children, className = '' }: { children: ReactNode; className?: string }) { return <section className={`panel ${className}`}>{children}</section>; }
+export function DisclosurePanel({title, badge, controls, children, collapsible = true}: {
+  title: string; badge?: ReactNode; controls?: ReactNode; children: ReactNode; collapsible?: boolean;
+}) {
+  if (!collapsible) return <Panel>
+    <div className={controls ? 'toolbar' : 'panel-header'}><h2>{title}</h2>{controls}</div>
+    {children}
+  </Panel>;
+  return <details className="panel disclosure-panel">
+    <summary><h2><span>{title}</span>{badge}<ChevronDown size={18} aria-hidden="true"/></h2></summary>
+    {controls && <div className="toolbar">{controls}</div>}
+    {children}
+  </details>;
+}
 export function PageHeading({ eyebrow, title, description, children }: { eyebrow?: string; title: string; description?: string; children?: ReactNode }) { return <div className="page-heading"><div>{eyebrow && <div className="eyebrow">{eyebrow}</div>}<h1>{title}</h1>{description && <p>{description}</p>}</div><div className="heading-actions">{children}</div></div>; }
 export function Field({ label, children, hint, className = '' }: { label: string; children: ReactNode; hint?: string; className?: string }) { return <label className={`field ${className}`}><span>{label}</span>{children}{hint && <small>{hint}</small>}</label>; }
 export function Input(props: InputHTMLAttributes<HTMLInputElement>) { return <input className="input" {...props} />; }

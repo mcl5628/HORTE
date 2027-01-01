@@ -1120,23 +1120,37 @@ test('crop invoice, stock and payment checks survive a database restart', async 
   const date = mondayOf((await read(clerk)).body.actor.today!);
   const invoice = {date,crop:'coffee',buyer:'Coffee shop',product:'Cherry',quantity:10,unit:'kg',price:4000,reference:'C-10'};
   const harvest = {date,crop:'coffee',block:'Block 1',grade:'Cherry',quantity:10,unit:'kg'};
-  assert.equal((await save(clerk,{type:'production.save',payload:harvest},0)).status,200);
-  const created = await save(clerk,{type:'sale.save',payload:invoice},1);
+  assert.equal((await save(clerk,{type:'production.save',payload:harvest},0)).status,400);
+  const pending = await save(clerk,{type:'coffee.save',payload:{...harvest,kind:'harvest',item:'Cherry',reference:'B1'}},0);
+  const {id,version}=pending.body.state.coffeeEntries![0];
+  assert.equal((await save(manager,{type:'coffee.approve',payload:{id,version}},1)).status,200);
+  const priced=await save(manager,{type:'coffee.price',payload:{product:'Cherry',unit:'kg',effectiveFrom:date,price:4000}},2);
+  const details={...invoice,managerEmail:manager.email,buyerPhone:'0700000001',buyerAddress:'Town',
+    priceId:priced.body.state.coffeePrices![0].id,amount:20000,method:'mobile',paymentReference:'MOMO-01'};
+  const created = await save(clerk,{type:'sale.save',payload:details},3);
   assert.equal(created.status,200,created.body.error);
-  const payment = {id:created.body.state.sales[0].id,date,amount:20000,reference:'MOMO-01'};
-  assert.equal((await save(clerk,{type:'sale.collect',payload:payment},2)).status,200);
+  const payment = {id:created.body.state.sales[0].id,date,amount:20000,managerEmail:manager.email,method:'mobile'};
+  const review=(id:string,rev:number)=>save(manager,{type:'sale.review',payload:{id,decision:'approve'}},rev);
   closeDatabase(db.directory);
-  const restored = (await read(owner)).body.state.sales[0];
-  assert.equal(restored.received,20000);
-  assert.equal(restored.originalDate,date);
-  const repeated = await save(clerk,{type:'sale.collect',payload:{...payment,reference:'momo 01'}},3);
+  const restored = (await read(owner)).body.state;
+  assert.equal(restored.sales[0].received,0);
+  assert.equal(restored.sales[0].originalDate,date);
+  assert.equal(restored.coffeePrices![0].id,details.priceId);
+  const approved=await review(restored.coffeeTransactions![0].id,4);
+  assert.equal(approved.body.state.sales[0].received,20000);
+  const repeated = await save(clerk,{type:'sale.collect',payload:{...payment,reference:'momo 01'}},5);
   assert.equal(repeated.status,400);
   assert.match(repeated.body.error || '',/reference/);
-  const oversold = await save(clerk,{type:'sale.save',payload:{...invoice,reference:'C-11'}},3);
+  const oversold = await save(clerk,{type:'sale.save',payload:{...details,reference:'C-11'}},5);
   assert.equal(oversold.status,400);
   assert.match(oversold.body.error || '',/Insufficient stock/);
-  const settled = await save(clerk,{type:'sale.collect',payload:{...payment,reference:'MOMO-02'}},3);
+  const pendingPay = await save(clerk,{type:'sale.collect',payload:{...payment,reference:'MOMO-02'}},5);
+  const settled=await review(pendingPay.body.state.coffeeTransactions!.at(-1)!.id,6);
   assert.equal(settled.body.state.sales[0].received,40000);
+  const transfer=await save(manager,{type:'livestock.handover',payload:{fund:'coffee',date,method:'mobile',amount:40000,reference:'HAND-01'}},7);
+  assert.equal(transfer.status,200,transfer.body.error);
+  const confirm=await save(owner,{type:'livestock.receive',payload:{fund:'coffee',id:transfer.body.state.coffeeTransactions!.at(-1)!.id,decision:'approve'}},8);
+  assert.equal(confirm.body.state.coffeeTransactions!.at(-1)!.status,'approved');
 });
 
 test('authenticated expense approvals lock the exact version and separate recording from review',async t=>{
@@ -1680,6 +1694,22 @@ test('authenticated Hass operations persist to SQLite and preserve independent a
   assert.match(repeat.body.error ?? '', /Duplicate Hass harvest/);
   assert.equal(Number(getDatabase().sqlite.prepare('SELECT COUNT(*) AS count FROM audit_log').get()?.count), 2);
   assert.equal(Number(getDatabase().sqlite.prepare("SELECT COUNT(*) AS count FROM estate_records WHERE collection = 'hassEntries'").get()?.count), 1);
+  const priced=await save(manager,{type:'hass.price',payload:{effectiveFrom:date,product:'Grade A',unit:'kg',price:2000}},reopened.body.revision);
+  assert.equal(priced.status,200,priced.body.error);
+  const sale=await save(clerk,{type:'sale.save',payload:{crop:'hass',date,product:'Grade A',unit:'kg',quantity:10,
+    price:2000,priceId:priced.body.state.hassPrices![0].id,buyer:'Shop',buyerAddress:'Town',buyerPhone:'0700000001',
+    amount:20000,method:'mobile',paymentReference:'HASS-DIRECT-1'}},priced.body.revision);
+  assert.equal(sale.status,200,sale.body.error);
+  const decision={type:'sale.review',payload:{id:sale.body.state.hassTransactions![0].id,decision:'approve'}};
+  assert.equal((await save(manager,decision,sale.body.revision)).status,400);
+  const confirmed=await save(owner,decision,sale.body.revision);
+  assert.equal(confirmed.status,200,confirmed.body.error);
+  closeDatabase(db.directory);
+  const after=(await read(clerk)).body.state;
+  assert.equal(after.hassTransactions![0].status,'approved');
+  assert.equal(after.sales[0].received,20000);
+  assert.equal(after.sales[0].hassPriceId,after.hassPrices![0].id);
+  assert.equal(after.coffeeTransactions?.length,0);
 });
 
 function seedFieldAttendance(db: Awaited<ReturnType<typeof fixture>>, date: string, team: 'tea_casuals' | 'coffee' | 'hass') {

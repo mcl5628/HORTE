@@ -211,11 +211,11 @@ Food reports awaiting approval or correction count once each. Only approved issu
 
 The clerk records motorcycle, tractor and tricycle fuel, mowing, hired tea transport and other costs against the appropriate crop or shared-estate category. The clerk can edit pending expenses; the manager reviews and approves without editing their details. Approved, paid or requisition-linked details are locked. Supplier payments remain separate records with actual dates and references.
 
-**Crop stock.** Record each block’s harvest for a given day in one register. Approved Coffee and Hass harvests enter stock automatically in kilograms. Drying uses the whole fresh coffee batch and adds the approved dried weight. Hass crate and fruit counts describe the same harvest. For produce recorded only in **Production & sales**, enter the daily total per block, grade and unit. Correct that total if another load comes in. An empty grade appears as Ungraded.
+**Crop stock.** Enter coffee only through **Coffee**. After manager approval the batch appears automatically under **Production & sales → Crop production** and in available stock. Earlier manual coffee entries stay read-only and are labelled separately. If both registers contain a harvest for the same date and block, only the approved Coffee batches contribute to stock. Earlier manual weights are kept in their original units and separate from approved batch totals. For Hass, enter each block and date in one register only. Hass crate and fruit counts describe the same harvest.
 
 **Crop sales.** Choose the product and unit available on the sale date. An invoice removes the quantity immediately, including when the buyer pays later. Backdated entries must leave enough for later sales and drying. Stock carries across months. There is no automatic conversion between kilograms, crates, cartons, fruit and bags. When reviewing older records, check product names and units against the books. An older sale under a different name can appear as a shortage on its own line. If both registers contain the same crop, date and block, the approved crop register supplies the stock figure.
 
-**Invoices and payments.** Give each buyer invoice a distinct reference and use a separate payment reference for each instalment on that invoice. The sale number stays the same after an unpaid invoice date is corrected. The first collection locks the sale details. A linked tea sale requires confirmed billable kilograms and a sale date on or after the factory receipt date. Use each receipt once. A separately agreed tea settlement needs its own reference.
+**Invoices and payments.** Use a unique reference for each buyer payment across all crop and livestock invoices. The first collection or a request to print or save a PDF locks a crop invoice, even if the print dialog is subsequently closed. To correct a printed, unpaid invoice, the manager selects **Crop sales → Void invoice**, confirms the goods are still in stock and gives a reason. The original page remains marked **Void**, its stock is released, and the clerk can record a replacement under a new number. Paid and part-paid invoices cannot be voided. A linked tea sale requires confirmed billable kilograms and a sale date on or after the factory receipt date. Use each receipt once. A separately agreed tea settlement needs its own reference.
 
 Registers, payroll and reports export **CSV**. Print actions use the browser’s print dialog, including **Save as PDF** where available. **Activity & audit** shows actors and before/after values. Crop contribution reflects entered sales, labour and direct costs; missing records and unallocated shared expenses affect it.
 
@@ -245,7 +245,13 @@ Foods and Expenses start with **Current week**, with separate **Earlier drafts**
 
 Unreleased payment requests expire at noon. They remain in history and no longer reserve invoices. The manager can return a request with an explanation. Older requests saved under the previous workflow retain their original review rules.
 
-## Livestock selling prices
+## Production & sales
+
+**Overview** shows weekly sales for tea, coffee, Hass, milk, eggs, chickens and cattle. Sales use invoice dates. Net collections use payment dates and include payments on earlier invoices. **Custom period** changes the dates for Overview, Livestock sales and Handovers. Crop production and Crop sales retain their register month filters.
+
+Use **Livestock sales** for buyer details, approvals, payments, receipts and reversals. Open **Handovers** and choose **Livestock** or **Coffee** to record a transfer or acknowledge receipt. Overview combines confirmed proceeds from both sources. Animal records, egg collection, milking, stock movements and production analytics remain under **Livestock**.
+
+### Livestock selling prices
 
 The clerk selects **Record eggs** on Livestock Overview, Poultry or Production. Choose a date, an approved **Laying hens** batch and a collection interval (morning, afternoon or evening). Enter only the eggs picked up in that interval. The form converts the count into trays and loose eggs. Enter zero and a reason if a collection yields no eggs. Intervals with no collection can be left blank.
 
@@ -257,18 +263,18 @@ For opening stock, estate use and losses, enter **Full trays** and **Loose eggs*
 
 For egg sales, the clerk enters full trays only. The sale total is the tray count multiplied by the manager's price. A previous per-egg price applies at 30 times its original amount per tray until the manager changes it. Earlier sales retain their original units and amounts.
 
-1. The manager opens **Livestock → Selling prices** and selects **Set price**. Enter the effective date and the selling price in whole UGX per litre of milk, tray of 30 eggs, bird or head of cattle. Prices can take effect on a past, current or future date.
+1. The manager opens **Production & sales → Selling prices** and selects **Set price**. Enter the effective date and the selling price in whole UGX per litre of milk, tray of 30 eggs, bird or head of cattle. Prices can take effect on a past, current or future date.
 2. For cattle and chickens, select **Standard price** or choose an ear tag or poultry batch. A specific price takes priority over the standard price until the manager selects **Use standard price** for that animal or batch.
-3. The clerk opens **Livestock → Overview → Record sale**. The sale date, product and selected animal or batch determine the unit price. The system calculates the total and buyer balance. If no price applies, the manager must set one before the sale can be recorded.
+3. The clerk opens **Production & sales → Livestock sales → Record sale**. The sale date, product and selected animal or batch determine the unit price. The system calculates the total and buyer balance. If no price applies, the manager must set one before the sale can be recorded.
 4. The director, manager and clerk can view the price history. Each change retains the manager, effective date, time recorded and optional note. The last change for the same effective date and product or animal takes precedence. Existing sales, including those awaiting review, keep their original amounts.
 
 ## Sales receipts and available stock
 
 Open **Finance → Receipt book**. **Book** shows one sale at a time. Turn pages with Previous and Next, enter a five-digit receipt number and select Go, or return to Latest. **Register** lists numbered sales and supports search by buyer, phone, product and number. Filter by sale dates, product and status. **Archive** keeps earlier sales under their original references, including when a later payment is recorded.
 
-Record each sale once in **Production & sales → Sales & collections** or **Livestock → Sales**. Coffee, Hass avocado, tea, cattle, chickens, milk and eggs share one sequence. The first new sale starts Book 1 at **00001**. After 99999 the next volume starts at 00001. A form previews the next number. The server assigns it when the sale saves successfully. If another save wins a conflict, refresh and review before resubmitting. Dates, payments, edits and reprints never change the assigned number. Buyer phone and address are optional on crop sales and required for new livestock sales.
+Under **Production & sales**, record each sale once in **Crop sales** or **Livestock sales**. Coffee, Hass avocado, tea, cattle, chickens, milk and eggs share one sequence. The first new sale starts Book 1 at **00001**. After 99999 the next volume starts at 00001. A form previews the next number. The server assigns it when the sale saves successfully. If another save wins a conflict, refresh and review before resubmitting. Dates, payments, edits and reprints never change the assigned number. Buyer phone and address are required for new coffee, Hass and livestock sales and optional for tea.
 
-Pending livestock sales occupy a page while awaiting approval. Rejection marks a page **Void** and an approved reversal marks it **Cancelled**. These pages cannot issue customer copies and their numbers stay reserved. Register totals exclude pending, void and cancelled sales. For approved sales, payments awaiting confirmation remain in the balance due.
+Pending coffee, Hass and livestock sales occupy a page while awaiting approval. Rejection marks a page **Void** and an approved reversal marks it **Cancelled**. These pages cannot issue customer copies and their numbers stay reserved. Register totals exclude pending, void and cancelled sales. For approved sales, payments awaiting confirmation remain in the balance due.
 
 Review the HORTE customer copy and select **Print / Save PDF**. The book shows an invoice until a payment is confirmed. A later collection updates the same page. HORTE logs print requests for numbered pages. A second request for the same confirmed amount is marked **Duplicate copy**, even if you cancelled the first browser print dialog. A new payment allows an updated original. Printing leaves stock and payment amounts unchanged. The original sales screens use the same documents.
 
@@ -276,11 +282,21 @@ Submitting a livestock sale reserves the quantity immediately, including sales o
 
 Crop harvests are production records. They are recorded separately from sale invoices and may use different units. The harvest register does not represent remaining stock for sale.
 
-## Store
+## Coffee
+
+1. The manager sets prices by product and unit in **Production & sales → Selling prices**. The effective date determines the price on a new sale.
+2. In **Crop sales**, the clerk selects available stock, enters the buyer’s details and records how much the buyer paid the manager. Use zero for credit. Each payment needs a unique cash voucher or Mobile Money reference. A matching same-day sale requires a separate external invoice reference and explicit confirmation.
+3. Submission reserves stock and a receipt number. The assigned manager approves the sale and confirms any money received. Only then can the clerk print a customer copy. Rejection releases stock. An unpaid approved invoice can be voided after a stock check if no payment is pending.
+4. For instalments, use **Record collection** on the original invoice. Each collection needs manager confirmation. Historical payments without a confirmed recipient stay in the sales history and do not add to the manager’s cash.
+5. Once the manager sends proceeds to the director, use **Handovers → Coffee**. The amount remains in cash held and is reserved against another transfer until the director confirms or rejects it. Coffee and livestock have separate handovers and a combined cash balance in **Overview**.
 
 In **Coffee**, use a distinct source-book line for each separate load or application. HORTE checks for duplicates at entry and approval. To correct an earlier draft, keep its date within the original week. Search the ledger by harvest batch ID to find the fresh and dried weights together, or by product lot to trace inputs.
 
-Select the approved harvest when recording drying. Its block fills automatically. Record the storage location separately. Recovery uses the linked harvest weight even when that harvest falls outside the report period. After changing the dates, select **Generate report** before exporting the approved records.
+Select the approved harvest when recording drying. Its block fills automatically. Record the storage location separately. Recovery uses the linked harvest weight even when that harvest falls outside the report period. The weekly report starts on Monday in Uganda time. Use **Custom period** to review records across weeks. The CSV includes approved records and stock reconciliation.
+
+Submitting a drying record reserves the entire fresh batch, including when the manager returns it for correction. The clerk can resubmit or cancel it. Approval removes the fresh weight and adds the dried weight once. Cancellation releases the reservation. Closing stock includes reservations. Available stock excludes them.
+
+## Store
 
 Open **Store → Crop inputs** to register products, assign fields, receive stock and review applications. Tea operations, Coffee and Hass operations all use the same stock balance. Manager approval deducts the amount once. See [INPUTS_UPDATE.md](INPUTS_UPDATE.md) for installation and existing records.
 
@@ -305,14 +321,14 @@ The manager reviews each session record and chooses **Approve & deduct feed** or
 
 ## Hass avocado operations
 
-The **Hass operations** sidebar page now keeps a manager-approved ledger of actual **inputs and avocado harvests**. See [HASS_OPERATIONS_UPDATE.md](HASS_OPERATIONS_UPDATE.md) for the full workflow and safe installation steps.
+1. The clerk records harvests in **Hass operations** by source-book line, date, block and grade. Record rejected kilograms separately under **Rejected**. Count crates and individual fruit only as supporting details.
+2. The manager approves the harvest. Each approved batch appears once in **Production & sales → Crop production**. Earlier manual entries remain read-only. Rejected fruit stays in harvest figures and never enters saleable stock.
+3. The manager sets each grade’s price per kilogram in **Selling prices**. The clerk opens **Crop sales**, chooses Hass and enters the kilograms, buyer details and amount paid directly to the director. Enter zero for a credit sale.
+4. The director reviews the sale and confirms any payment received. Pending sales reserve stock and a numbered page. Rejection releases the stock and voids the page. Approval makes the invoice or receipt printable.
+5. Use **Record collection** for further payments on the same invoice. Each payment requires a unique reference and director confirmation. Hass proceeds stay separate from manager cash, handovers and payroll.
+6. **Hass operations** opens on the selected week. Choose **Custom period** to inspect other dates. The available balance deducts outstanding reservations from closing stock. The CSV includes the reconciliation by grade.
 
-- **Inputs:** fertilizer, chemicals, manure, irrigation, seedlings and other products, with quantities in kg, litres, pieces or bags; block, supplier, application method, area, batch/lot and source-book reference.
-- **Harvests:** actual fresh Hass avocados in kg per block, optional fruit count, crates, grade, variety and destination, each with a permanent internal batch ID.
-- **Approval:** clerk records; a separate manager reviews and approves or returns; director is read-only. Approved entries are locked and unapproved entries remain separate from report totals.
-- **Reporting:** date-range approved totals, harvest by block and CSV export. Old pending/returned records remain in Previous-week drafts with original dates, and current-week notifications reflect outstanding manager approvals.
-
-These activity records do not automatically create purchases or revenue. Enter financial transactions separately in Expenses and Production & Sales to prevent double counting.
+For field inputs and approvals, see [Hass operations](HASS_OPERATIONS_UPDATE.md).
 
 ## Data location, backups and moving computers
 

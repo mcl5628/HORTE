@@ -269,7 +269,7 @@ test('hosted login, director access, member roles, revision checks and logout', 
       assert.equal((await open(replacement,id)).status,404);
     } finally { globalThis.fetch = priorFetch; }
   });
-  await t.test('director-managed permanent mailbox keeps distinct employee history and revokes old sessions', async()=>{
+  await t.test('director-managed permanent mailbox keeps distinct employee history and revokes old sessions', async t=>{
     const email='manager@example.test';
     const manage=async(action,data={},cookie=director)=>{
       const state=await (await get(director)).json();
@@ -318,6 +318,50 @@ test('hosted login, director access, member roles, revision checks and logout', 
     assert.equal(second.email,email);
     assert.equal(second.name,'New manager');
     assert.equal((await get(afterReset)).status,403);
+    await t.test('hosted coffee handovers and direct Hass receipts persist across authenticated requests',async()=>{
+      async function write(session,type,payload) {
+        const {revision}=await (await get(session)).json();
+        const result=await post(session,{revision,action:{type,payload},operationId:crypto.randomUUID()});
+        assert.equal(result.status,200,type+' '+(result.ok?'':await result.text()));
+        return (await result.json()).state;
+      }
+      const day=new Date(second.today+'T12:00:00Z');
+      if(day.getUTCDay()===0) day.setUTCDate(day.getUTCDate()-1);
+      const date=day.toISOString().slice(0,10), product='Fresh cherries',unit='kg';
+      const harvest=await write(replacement,'coffee.save',{date,kind:'harvest',item:product,harvestForm:product,
+        block:'Coffee block',unit,quantity:20,reference:'Load 01'});
+      const {id,version}=harvest.coffeeEntries.at(-1);
+      await write(next,'coffee.approve',{id,version});
+      const priced=await write(next,'coffee.price',{effectiveFrom:date,product,unit,price:4000});
+      const invoice=await write(replacement,'sale.save',{crop:'coffee',date,product,unit,price:4000,
+        priceId:priced.coffeePrices[0].id,quantity:10,buyer:'Buyer',buyerAddress:'Town',buyerPhone:'0700000001',
+        managerEmail:email,amount:40000,method:'cash',paymentReference:'VOUCHER-01'});
+      assert.equal(invoice.sales[0].received,0);
+      const approved=await write(next,'sale.review',{id:invoice.coffeeTransactions[0].id,decision:'approve'});
+      assert.equal(approved.sales[0].received,40000);
+      const transfer=await write(next,'livestock.handover',{date,fund:'coffee',amount:40000,method:'mobile',reference:'SEND-01'});
+      await write(director,'livestock.receive',{fund:'coffee',id:transfer.coffeeTransactions.at(-1).id,decision:'approve'});
+      const saved=(await (await get(replacement)).json()).state;
+      assert.equal(saved.coffeeTransactions[0].reviewedBy,second.id);
+      assert.equal(saved.coffeeTransactions.at(-1).status,'approved');
+      assert.equal(saved.sales[0].coffeePriceId,saved.coffeePrices[0].id);
+      assert.match(JSON.stringify(await onlineSnapshot(db)),/SEND-01/);
+      const hass=await write(replacement,'hass.save',{date,kind:'harvest',item:'Avocados',grade:'Grade A',
+        block:'Hass block',unit,quantity:100,reference:'HASS-1'});
+      const batch=hass.hassEntries.at(-1);
+      await write(next,'hass.approve',{id:batch.id,version:batch.version});
+      const rates=await write(next,'hass.price',{effectiveFrom:date,product:'Grade A',unit,price:2000});
+      const submitted=await write(replacement,'sale.save',{crop:'hass',date,product:'Grade A',unit,price:2000,
+        priceId:rates.hassPrices[0].id,quantity:10,buyer:'Buyer',buyerAddress:'Town',buyerPhone:'0700000001',
+        amount:20000,method:'mobile',paymentReference:'HASS-DIRECT-1'});
+      const receipt=submitted.hassTransactions[0];
+      await write(director,'sale.review',{id:receipt.id,decision:'approve'});
+      const refreshed=(await (await get(replacement)).json()).state;
+      assert.equal(refreshed.hassTransactions[0].status,'approved');
+      assert.equal(refreshed.sales.find(s=>s.id===receipt.saleId).received,20000);
+      assert.equal(refreshed.coffeeTransactions.length,saved.coffeeTransactions.length);
+      assert.match(JSON.stringify(await onlineSnapshot(db)),/HASS-DIRECT-1/);
+    });
     unavailable=true;
     assert.equal((await manage('reset',{password:temp})).status,409);
     assert.equal((await get(next)).status,403);

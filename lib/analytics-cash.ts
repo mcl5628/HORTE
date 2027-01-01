@@ -1,3 +1,4 @@
+import { activeInvoice } from './coffee-sales';
 import { casualClock } from './casual-register';
 import type { Crop, EstateState } from './types';
 
@@ -14,7 +15,7 @@ function datedPayments(state: EstateState) {
   const sales = new Map<string, Movement[]>(), expenses = new Map<string, Movement[]>();
   const seen = new Set<string>();
   for (const event of state.audit) {
-    if (event.action !== 'sale.collect' && event.action !== 'expense.pay') continue;
+    if (event.action !== 'sale.review' && event.action !== 'sale.collect' && event.action !== 'expense.pay') continue;
     if (seen.has(event.id)) continue;
     seen.add(event.id);
     try {
@@ -23,7 +24,7 @@ function datedPayments(state: EstateState) {
       const { date, amount } = detail?.context ?? {};
       if (typeof id !== 'string' || !Number.isSafeInteger(amount) || amount <= 0 ||
           typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || ugandaDate(date) !== date) continue;
-      const index = event.action === 'sale.collect' ? sales : expenses;
+      const index = event.action === 'expense.pay' ? expenses : sales;
       const list = index.get(id) ?? [];
       list.push({ date, amount });
       index.set(id, list);
@@ -66,7 +67,7 @@ export function periodCash(state: EstateState, from: string, to: string, today: 
   }
   const buyers = ledger('collected'), suppliers = ledger('paid');
   for (const sale of state.sales)
-    buyers.invoice(sale.date, sale.total, sale.received, payments.sales.get(sale.id), sale.crop);
+    if (activeInvoice(sale,to)) buyers.invoice(sale.date, sale.total, sale.received, payments.sales.get(sale.id), sale.crop);
   for (const expense of state.expenses) {
     if (!expense.approvedAt) continue;
     suppliers.invoice(expense.date, expense.amount, expense.paid, payments.expenses.get(expense.id));

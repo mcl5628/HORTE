@@ -12,7 +12,7 @@ import type {
 } from './types';
 import { TEAMS, TEAM_LABELS } from './types';
 import { addDays, mondayOf, todayKampala, weekDates } from './format';
-import { morningPluckerRoster, morningPluckerCheckInOpen, morningPluckerReport, morningPluckerMark, PLUCKER_MORNING_CUTOFF } from './morning-pluckers';
+import { morningPluckerRoster, morningPluckerCheckInOpen, morningPluckerReport, morningPluckerMark, morningWeighingZeros, PLUCKER_MORNING_CUTOFF } from './morning-pluckers';
 import { isWeeklyPlucker, pluckerNumber, pluckerSequence, pluckerRecruitmentOpen, pluckerFirstWorkDate, pluckerDayEditable, misplacedPluckers } from './plucker-register';
 import { casualClock, casualFirstWorkDate, casualNumber, DAILY_TEAMS, isDailyTeam, nextCasualSequence, recruitmentOpen, ATTENDANCE_CUTOFF, canMarkCasual } from './casual-register';
 import { applyFoodAction } from './food';
@@ -26,8 +26,10 @@ import { prepareAnimal, checkAnimals, animalRegister, animalLabel } from './anim
 import { applyTeaInputAction } from './tea-inputs';
 import { checkFeedConflicts, validatePlan, type FeedPlan, feedInvoiceExists, feedingSessions, type FeedingSession, type FeedEntry, type FeedLine } from './feed';
 import { fundingInvoiceKey, invoiceKey, supplierPayments } from './expense-ledger';
-import { checkHarvestSource, checkProduction, checkSaleStock, checkStockChange } from './crop-stock';
+import { saleableHass, checkHarvestSource, checkProduction, checkSaleStock, checkStockChange } from './crop-stock';
 import { nextReceiptSerial, pageLabel } from './receipt-numbers';
+import { activeInvoice, cropPrice, pendingCropPayment, repeatedCropSale } from './coffee-sales';
+import { saleReference, wasPrinted } from './sales-receipt';
 import { assertPreviousDraftWeek, currentWorkWeek, inWorkWeek } from './work-weeks';
 
 // Quantities and rate amounts are stored with up to three decimal places.
@@ -43,7 +45,7 @@ export function emptyState(): EstateState {
   return {
     schemaVersion: 1, people: [], attendance: [], weighings: [], rates: [],
     deliveries: [], dailyPluckingReports: [], morningPluckerMarks: [], morningPluckerReports: [], receipts: [], weeks: [], cash: [], payments: [], counts: [],
-    expenses: [], foodEntries: [], foodDailyReports: [], coffeeEntries: [], hassEntries: [], livestockEntries: [], livestockPrices: [], feedPlans: [], feedEntries: [], teaInputEntries: [], sales: [], production: [], audit: [], members: [],
+    expenses: [], foodEntries: [], foodDailyReports: [], coffeeEntries: [], coffeePrices: [], coffeeTransactions: [], hassPrices: [], hassTransactions: [], hassEntries: [], livestockEntries: [], livestockPrices: [], feedPlans: [], feedEntries: [], teaInputEntries: [], sales: [], production: [], audit: [], members: [],
   };
 }
 
@@ -72,6 +74,18 @@ function bool(value: unknown, fallback: boolean, label: string): boolean {
   if (typeof value !== 'boolean') fail(`${label} must be true or false.`);
   return value;
 }
+function cropPaymentUsed(state: EstateState, key: string) {
+  return state.audit.some(event => {
+    if (event.action !== 'sale.collect' && event.action !== 'sale.review') return false;
+    try {
+      const context = JSON.parse(event.detail)?.context;
+      if (event.action === 'sale.review' && context?.decision !== 'approved') return false;
+      const reference = context?.reference;
+      return typeof reference === 'string' && transactionKey(reference) === key;
+    } catch { return false; }
+  });
+}
+
 function numeric(value: unknown, label: string, decimals = 3, positive = false): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) fail(`${label} must be a finite number.`);
   if (value < 0 || (positive && value === 0) || value > MAX_VALUE) {
@@ -868,7 +882,7 @@ const ACTION_ROLES: Record<string, Role[]> = {
   'feed.plan': ['manager'], 'feed.save': ['clerk'], 'feed.approve': ['manager'], 'feed.return': ['manager'], 'feed.cancel': ['clerk'],
   'food.save': ['clerk'], 'food.approve': ['manager'], 'food.return': ['manager'], 'food.cancel': ['clerk'],
   'foodReport.submit': ['clerk'], 'foodReport.approve': ['manager'], 'foodReport.return': ['manager'], 'foodReport.cancel': ['clerk'],
-  'sale.collect': ['clerk'], 'production.save': ['clerk'], 'member.save': ['director'],
+  'sale.collect': ['clerk'], 'sale.review': ['manager','director'], 'hass.price':['manager'], 'coffee.price': ['manager'], 'sale.void': ['manager'], 'production.save': ['clerk'], 'member.save': ['director'],
   'receipt.print': ['director','manager','clerk'],
 };
 
@@ -880,8 +894,8 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
     fail('Your role does not permit this action.');
   }
   // The director may log funding, but cannot act as its recipient or clerk.
-  if (actor.roles.includes('director') && !['person.save', 'member.save', 'transfer.send', 'transfer.resolve', 'transfer.reassign', 'livestock.receive', 'livestock.recover', 'livestock.resolve', 'receipt.print'].includes(action.type)) {
-    fail('Director access is read-only except for livestock financial reviews, Mobile Money funding, staff records and account administration.');
+  if (actor.roles.includes('director') && !['sale.review','person.save', 'member.save', 'transfer.send', 'transfer.resolve', 'transfer.reassign', 'livestock.receive', 'livestock.recover', 'livestock.resolve', 'receipt.print'].includes(action.type)) {
+    fail('Director access is read-only except for Hass and livestock financial reviews, Mobile Money funding, staff records and account administration.');
   }
   const actorId = text(actor.id, 'Account ID');
   const actorName = text(actor.name || actor.email, 'Account name');
@@ -894,7 +908,11 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
   next.foodEntries ??= [];
   next.foodDailyReports ??= [];
   next.coffeeEntries ??= [];
+  next.coffeePrices ??= [];
+  next.coffeeTransactions ??= [];
   next.hassEntries ??= [];
+  next.hassPrices ??= [];
+  next.hassTransactions ??= [];
   next.livestockEntries ??= [];
   next.livestockPrices ??= [];
   next.feedEntries ??= [];
@@ -909,6 +927,38 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
     'attendance.save', 'weighing.save', 'delivery.save', 'foodReport.submit'].includes(action.type)
     && typeof payload.date === 'string' && !isSunday(payload.date.trim())) {
     assertWorkDate(next, payload.date.trim());
+  }
+
+  const coffeeFund = payload.fund === 'coffee' && action.type.startsWith('livestock.');
+  const financeEntries = coffeeFund ? next.coffeeTransactions : next.livestockEntries;
+  const fundState = coffeeFund ? {...next, livestockEntries:financeEntries} : next;
+  const receiptUsed = (key:string) => cropPaymentUsed(next,key) ||
+    [...next.livestockEntries!,...next.coffeeTransactions!,...next.hassTransactions!].some(e =>
+      e.status !== 'rejected' && !!e.reference && transactionKey(e.reference) === key);
+  function submitCropPayment(sale:Sale, amount:number, day:string, initial:boolean) {
+    const hass=sale.crop==='hass';
+    const email = hass ? '' : text(payload.managerEmail,'Receiving manager').toLowerCase();
+    const manager = hass ? undefined : receivingManagers(next).find(m => m.email.toLowerCase() === email);
+    if (actor.roles.includes('manager') || (!hass && (!manager || manager.authUserId === actorId || email === actor.email.toLowerCase())))
+      fail('Select another active manager to review the coffee sale.');
+    if (hass && payload.managerEmail) fail('Hass buyers pay the director directly.');
+    if (amount > sale.total - sale.received - pendingCropPayment(next,sale.id))
+      fail('The payment exceeds the remaining balance after pending receipts.');
+    const reference = amount ? text(initial ? payload.paymentReference : payload.reference,'Payment reference',true,80) : undefined;
+    if (reference) {
+      if (payload.method !== 'cash' && payload.method !== 'mobile') fail('Choose cash or Mobile Money.');
+      const key = transactionKey(reference);
+      if (!/[\p{L}\p{N}]/u.test(key) || receiptUsed(key) || (payload.method === 'mobile' && transferReferenceUsed(next,reference)))
+        fail('Use a unique receipt or transaction reference.');
+    }
+    const transaction:LivestockEntry = {
+      id:id(hass?'hass_payment':'coffee_payment'),kind:'payment',...(hass?{hassInvoice:initial}:{coffeeInvoice:initial}),saleId:sale.id,buyer:sale.buyer,
+      date:day,status:'pending',amount,reference,method:amount ? payload.method as 'cash'|'mobile' : undefined,
+      ...(manager && {managerId:manager.authUserId || email,managerName:manager.name}),
+      recordedBy:actorId,recordedName:actorName,recordedAt:now,note:text(payload.note,'Note',false,250),
+    };
+    (hass?next.hassTransactions!:next.coffeeTransactions!).push(transaction);
+    return transaction;
   }
 
   switch (action.type) {
@@ -938,7 +988,11 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const { before, after } = applyCoffeeAction(next, action, actor, clockTime);
       if (after.kind === 'harvest' && ['coffee.save', 'coffee.approve'].includes(action.type))
         checkHarvestSource(next, 'coffee', after.date, after.block, false);
-      if (after.kind === 'drying' && after.status === 'approved') checkStockChange(state, next);
+      if (after.kind === 'drying' && (action.type === 'coffee.save' || action.type === 'coffee.approve')) {
+        // Recheck against the full batch without counting its own reservation twice.
+        const previous = before ? {...state, coffeeEntries:state.coffeeEntries?.filter(e => e.id !== after.id)} : state;
+        checkStockChange(previous, next);
+      }
       audit(before, after); break;
     }
     case 'livestock.price': {
@@ -967,12 +1021,18 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       break;
     }
     case 'livestock.resolve': {
-      const entry = custodyIssues(next).pending.find(e => e.id === payload.id);
+      const entry = custodyIssues(fundState).pending.find(e => e.id === payload.id);
       if (!entry || entry.recordedBy === actorId) fail('Select an unresolved receipt assigned to an inactive manager.');
       const before = { ...entry };
       const evidence = text(payload.note, 'Evidence of resolution');
       if (payload.decision === 'reject') {
         entry.reason = evidence;
+        if (coffeeFund && entry.coffeeInvoice) {
+          const sale = next.sales.find(s => s.id === entry.saleId && s.coffeeStatus === 'pending');
+          if (!sale) fail('This coffee invoice is no longer pending.');
+          sale.coffeeStatus='rejected';
+          sale.rejectionReason=evidence;
+        }
         entry.status = 'rejected';
         entry.reviewedBy = actorId;
         entry.reviewedName = actorName;
@@ -985,13 +1045,14 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
         entry.managerId = manager.authUserId || manager.email.toLowerCase();
         entry.managerName = manager.name;
       } else fail('Choose reassignment or rejection.');
-      audit(before, entry);
+      audit(before, entry, coffeeFund ? {fund:'coffee'} : undefined);
       break;
     }
     case 'livestock.recover':
     case 'livestock.record':
     case 'livestock.handover': {
-      const entries = next.livestockEntries;
+      if (coffeeFund && action.type === 'livestock.record') fail('Use Crop sales to record coffee.');
+      const entries = financeEntries;
       const recovery = action.type === 'livestock.recover';
       const handover = action.type === 'livestock.handover' || recovery;
       const kind = handover ? 'handover' : payload.kind as Movement;
@@ -1004,7 +1065,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       };
       if (kind === 'use' || kind === 'loss') entry.bookLine = text(payload.bookLine, 'Book line', false, 80);
       if (recovery) {
-        const fund = custodyIssues(next).funds.find(([id]) => id === payload.holderId);
+        const fund = custodyIssues(fundState).funds.find(([id]) => id === payload.holderId);
         if (!fund || fund[0] === actorId) fail('Select proceeds held by an inactive manager.');
         entry.holderId = fund[0];
         entry.holderName = fund[1].name;
@@ -1079,7 +1140,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
           entry.method = payload.method;
           entry.reference = text(payload.reference, 'Receipt or transaction reference', true, 80);
           const key = transactionKey(entry.reference);
-          if (!key || entries.some(e => e.status !== 'rejected' && e.reference && transactionKey(e.reference) === key)
+          if (!key || receiptUsed(key)
             || (entry.method === 'mobile' && transferReferenceUsed(next, entry.reference)))
             fail('Use a unique receipt or transaction reference.');
           if (!handover) {
@@ -1097,14 +1158,15 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       checkAnimals(entries, entry);
       checkAvailability(entries, entry);
       livestockSummary(entries);
-      audit(null, entry);
+      audit(null, entry, coffeeFund ? {fund:'coffee'} : undefined);
       break;
     }
     case 'livestock.review':
     case 'livestock.receive': {
-      const entries = next.livestockEntries;
+      const entries = financeEntries;
       const entry = entries.find(e => e.id === payload.id);
       if (!entry || entry.status !== 'pending') fail('This entry is no longer awaiting review.');
+      if (coffeeFund && entry.kind !== 'handover') fail('Review this payment under Crop sales.');
       if ((entry.kind === 'handover' || entry.kind === 'reversal') !== (action.type === 'livestock.receive') || !canReview(entry, actor))
         fail('You cannot confirm this livestock entry.');
       const before = { ...entry };
@@ -1127,7 +1189,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
         checkAvailability(entries, entry);
       }
       livestockSummary(entries);
-      audit(before, entry);
+      audit(before, entry, coffeeFund ? {fund:'coffee'} : undefined);
       break;
     }
     case 'hass.save':
@@ -1362,7 +1424,14 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       if (next.deliveries.some(d=>d.date===workDate)) fail('This date already has a delivery; its field entries are locked.');
       const creatingReport = action.type === 'plucker.createReport';
       const eligible = next.people.filter(p => isWeeklyPlucker(p) && p.active && p.recruitmentWeek === start && (p.recruitedOn || start) <= workDate);
-      const entries = array(payload.entries, 'Daily plucker quantities');
+      const entries = [...array(payload.entries, 'Daily plucker quantities')];
+      if (creatingReport && entries.length < eligible.length) {
+        const zeros = morningWeighingZeros(next, workDate);
+        const supplied = new Set(entries.map(value => object(value, 'Daily plucker quantity').personId));
+        for (const p of eligible) {
+          if (zeros.has(p.id) && !supplied.has(p.id)) entries.push({ personId: p.id, kg: 0 });
+        }
+      }
       if (creatingReport && (!eligible.length || entries.length !== eligible.length)) fail('Enter kilograms for every eligible plucker, including explicit zeros, before creating the report.');
       if (!entries.length || entries.length > 5000) fail('Enter at least one daily quantity.');
       const source = text(payload.source, 'Source book/page', false, 250);
@@ -1559,7 +1628,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       }
       if (factories.size > 1) fail('One factory receipt cannot cover deliveries to different factories.');
       const entry: FactoryReceipt = { id: receiptId, number, date: receiptDate, receivedDate, factoryKg, billableKg, coverage, attachmentId: text(payload.attachmentId, 'Attachment ID', false, 250) || undefined, notes: text(payload.notes, 'Notes', false, 2000) };
-      const linkedSales = next.sales.filter(sale => sale.receiptId === receiptId);
+      const linkedSales = next.sales.filter(sale => !sale.voided && sale.receiptId === receiptId);
       if (linkedSales.length > 1) fail('This factory receipt is linked to more than one sale. Resolve the duplicate sales before changing it.');
       if (linkedSales.length && billableKg === null) fail('A linked sale requires confirmed billable kilograms. Keep the agreed weight on this receipt.');
       if (linkedSales.some(sale => sale.date < receiptDate)) fail('The factory receipt cannot be dated after the linked sale.');
@@ -2012,10 +2081,69 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       expense.paid = sumMoney([expense.paid, amount]);
       audit(before, expense, { amount, reference, date: paymentDate, ...(request && { requestId: request.id }) }); break;
     }
+    case 'hass.price':
+    case 'coffee.price': {
+      const cropName=action.type==='hass.price'?'hass':'coffee';
+      const prices=cropName==='hass'?next.hassPrices:next.coffeePrices;
+      const product = text(payload.product,'Product or grade',true,150);
+      const unit = text(payload.unit,'Unit',true,40);
+      const effectiveFrom = date(payload.effectiveFrom,'Effective date');
+      const price = numeric(payload.price,'Selling price',0,true);
+      if (cropName==='hass' && !saleableHass(product,unit)) fail('Set a price per kilogram for a saleable Hass grade.');
+      const previous = cropPrice(next,cropName,product,unit,effectiveFrom);
+      if (previous?.effectiveFrom === effectiveFrom && previous.price === price) fail('This selling price is already set.');
+      const entry = {id:id(cropName+'_price'),product,unit,effectiveFrom,price,sequence:prices.length+1,
+        recordedBy:actorId,recordedName:actorName,recordedAt:now};
+      prices.push(entry);
+      audit(previous,entry);
+      break;
+    }
+    case 'sale.review': {
+      const direct=next.hassTransactions.find(t=>t.kind==='payment' && t.id===payload.id);
+      const payment=direct ?? next.coffeeTransactions.find(t=>t.kind==='payment' && t.id===payload.id);
+      if (!payment || (direct ? !actor.roles.includes('director') || payment.status!=='pending' || payment.recordedBy===actorId
+        : !canReview(payment,actor)))
+        fail(direct?'Only the director can confirm a pending Hass entry.':'Only the assigned manager can review this pending coffee entry.');
+      const sale=next.sales.find(s=>s.id===payment.saleId && s.crop===(direct?'hass':'coffee') && !s.voided);
+      const initial=direct?payment.hassInvoice:payment.coffeeInvoice;
+      const status=direct?'hassStatus':'coffeeStatus';
+      if (!sale || (initial ? sale[status]!=='pending' : !activeInvoice(sale)))
+        fail('This invoice is no longer available for review.');
+      const before = clone(sale);
+      if (payload.decision === 'approve') {
+        if (initial) {
+          checkSaleStock(next,sale);
+          sale[status]='approved';
+          sale.approvedByName=actorName;
+        }
+        sale.received=sumMoney([sale.received,payment.amount || 0]);
+        if (sale.received > sale.total) fail('This payment exceeds the buyer balance.');
+        payment.status='approved';
+      } else if (payload.decision === 'reject') {
+        payment.status='rejected';
+        payment.reason=text(payload.reason,'Reason for rejection',true,500);
+        if (initial) {
+          sale[status]='rejected';
+          sale.rejectionReason=payment.reason;
+        }
+      } else fail('Choose whether to approve or reject this entry.');
+      payment.reviewedAt=now;
+      payment.reviewedBy=actorId;
+      payment.reviewedName=actorName;
+      if (!direct) livestockSummary(next.coffeeTransactions);
+      audit(before,sale,{paymentId:payment.id,decision:payment.status,reason:payment.reason,date:payment.date,
+        amount:payment.status==='approved' ? payment.amount : 0,reference:payment.reference,method:payment.method});
+      break;
+    }
     case 'receipt.print': {
       const serial = payload.receiptSerial;
+      const sale = next.sales.find(s => activeInvoice(s) && s.id === payload.id && s.receiptSerial === serial);
+      if (serial === undefined && sale) {
+        if (sale.received !== payload.received) fail('This page has changed. Refresh the book.');
+        audit(null, {id:sale.id, received:sale.received, reference:saleReference(sale)});
+        break;
+      }
       if (typeof serial !== 'number' || !Number.isSafeInteger(serial) || serial < 1) fail('Choose a numbered receipt.');
-      const sale = next.sales.find(s => s.id === payload.id && s.receiptSerial === serial);
       const livestock = !sale && livestockSummary(next.livestockEntries).sales.find(row =>
         row.sale.id === payload.id && row.sale.receiptSerial === serial);
       const received = sale ? sale.received : livestock ? livestock.confirmed : undefined;
@@ -2023,9 +2151,21 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       audit(null, {id:payload.id, receiptSerial:serial, received, reference:pageLabel(serial)});
       break;
     }
+    case 'sale.void': {
+      const sale = existing(next.sales, payload.id, 'Sale');
+      if (!sale || !activeInvoice(sale) || sale.received || pendingCropPayment(next,sale.id) || (!sale.coffeeStatus && !sale.hassStatus && !wasPrinted(next,sale,0)))
+        fail('Only a printed or approved unpaid invoice without pending payments can be voided.');
+      if (payload.stockVerified !== true) fail('Verify that the goods are still in stock before voiding.');
+      const before = clone(sale);
+      sale.voided = {at:now, by:actorId, name:actorName, reason:text(payload.reason,'Reason for voiding',true,500)};
+      audit(before,sale);
+      break;
+    }
     case 'sale.save': {
       const old = existing(next.sales, payload.id, 'Sale');
+      if (old?.voided || (old && wasPrinted(next,old,old.received))) fail('Printed or void invoices cannot be edited.');
       const saleCrop = crop(payload.crop) as Sale['crop'];
+      if (old && (old.crop !== 'tea' || saleCrop !== 'tea')) fail('Coffee and Hass invoices cannot be edited. Reject or void the incorrect invoice first.');
       const qty = numeric(payload.quantity, 'Sale quantity', 3, true), price = numeric(payload.price, 'Unit price');
       const total = earning(qty, price), received = old?.received ?? 0;
       if (payload.received !== undefined && numeric(payload.received, 'Money received', 0) !== received) fail('Record customer collections separately; saving a sale cannot change money received.');
@@ -2038,7 +2178,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       if (receiptId) {
         const receipt = next.receipts.find(item => item.id === receiptId);
         if (saleCrop !== 'tea' || !receipt) fail('A linked factory receipt must exist and belong to a tea sale.');
-        if (next.sales.some(sale => sale.id !== old?.id && sale.receiptId === receiptId)) fail('This factory receipt already has a recorded sale. Edit that sale or record a separate documented settlement without reusing the receipt.');
+        if (next.sales.some(sale => !sale.voided && sale.id !== old?.id && sale.receiptId === receiptId)) fail('This factory receipt already has a recorded sale. Edit that sale or record a separate documented settlement without reusing the receipt.');
         if (saleUnit.toLocaleLowerCase() !== 'kg') fail('A sale linked to a factory receipt must use kilograms (kg).');
         if (saleDate < receipt.date) fail('A linked sale cannot be dated before the factory receipt.');
         if (receipt.billableKg == null || receipt.billableKg <= 0 || receipt.billableKg > receipt.factoryKg)
@@ -2051,32 +2191,52 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       const buyer = text(payload.buyer, 'Buyer', true, 150);
       const key = invoiceKey(buyer, reference);
       if (!key) fail('Enter a valid sale reference.');
-      if (next.sales.some(s => s.id !== old?.id && invoiceKey(s.buyer, s.reference) === key))
+      if (payload.reference !== undefined && next.sales.some(s => !s.voided && (s.coffeeStatus ?? s.hassStatus) !== 'rejected' && s.id !== old?.id &&
+        invoiceKey(s.buyer, s.reference) === key))
         fail('An invoice with this buyer and reference already exists. Check the sales register.');
       const entry: Sale = { id: old?.id ?? id('sale'), date: saleDate, originalDate: old?.originalDate ?? old?.date ?? saleDate,
         ...(receiptSerial && {receiptSerial, issuedBy:old?.issuedBy || actorName}),
         crop: saleCrop, buyer, product: text(payload.product, 'Product', true, 150), quantity: qty,
-        buyerPhone: buyerPhone(payload.buyerPhone ?? old?.buyerPhone, false),
-        buyerAddress: text(payload.buyerAddress ?? old?.buyerAddress, 'Buyer address', false, 200) || undefined,
+        buyerPhone: buyerPhone(payload.buyerPhone ?? old?.buyerPhone, saleCrop!=='tea'),
+        buyerAddress: text(payload.buyerAddress ?? old?.buyerAddress, 'Buyer address', saleCrop!=='tea', 200) || undefined,
         unit: receiptId ? 'kg' : saleUnit, price, total, received, reference, receiptId };
       checkSaleStock(next, entry);
-      put(next.sales, entry); audit(old, entry); break;
+      if (saleCrop !== 'tea') {
+        const rate = cropPrice(next,saleCrop,entry.product,entry.unit,saleDate);
+        if (!rate || rate.price !== price || payload.priceId !== rate.id)
+          fail('Use the manager’s current '+saleCrop+' price for this product and sale date.');
+        if (repeatedCropSale(next,entry) && (!payload.reference || payload.distinctSale !== true))
+          fail('Matching '+saleCrop+' sale already recorded. Confirm a separate sale and enter its own external reference.');
+        if (saleCrop==='hass') {
+          entry.hassPriceId=rate.id;
+          entry.hassStatus='pending';
+        } else {
+          entry.coffeePriceId=rate.id;
+          entry.coffeeStatus='pending';
+        }
+        const payment=submitCropPayment(entry,numeric(payload.amount ?? 0,'Buyer payment',0),saleDate,true);
+        put(next.sales,entry);
+        audit(null,entry,{payment});
+      } else {
+        put(next.sales, entry);
+        audit(old,entry);
+      }
+      break;
     }
     case 'sale.collect': {
-      const sale = existing(next.sales, payload.id, 'Sale'); if (!sale) fail('Select a sale to collect.');
+      const sale = existing(next.sales, payload.id, 'Sale'); if (!sale || !activeInvoice(sale)) fail('Select an active sale to collect.');
       const amount = numeric(payload.amount, 'Collection amount', 0, true), reference = text(payload.reference, 'Collection reference', true, 250);
       const collectionDate = actualDate(payload.date ?? today, today, 'Collection date');
       if (collectionDate < sale.date) fail('A buyer collection cannot be dated before the sale.');
       const key = transactionKey(reference);
       if (!/[\p{L}\p{N}]/u.test(key)) fail('Enter a valid payment reference.');
-      if (next.audit.some(event => {
-        if (event.action !== 'sale.collect') return false;
-        try {
-          const detail = JSON.parse(event.detail);
-          return detail?.after?.id === sale.id && typeof detail.context?.reference === 'string' &&
-            transactionKey(detail.context.reference) === key;
-        } catch { return false; }
-      })) fail('This payment reference is already recorded on this invoice. Use a different reference for a new instalment.');
+      if (receiptUsed(key)) fail('This payment reference is already recorded. Use a unique reference for each collection.');
+      if (sale.crop !== 'tea') {
+        const payment=submitCropPayment(sale,amount,collectionDate,false);
+        // Only confirmation by the recipient posts a dated collection to analytics and receipts.
+        audit(null,payment);
+        break;
+      }
       if (amount > sale.total - sale.received) fail('The collection exceeds the buyer’s remaining balance.');
       const before = clone(sale); sale.received = sumMoney([sale.received, amount]); audit(before, sale, { amount, reference, date: collectionDate }); break;
     }
@@ -2091,9 +2251,7 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
         notes: text(payload.notes, 'Production notes', false, 2000),
       };
       checkProduction(next, entry);
-      put(next.production, entry);
-      if (old) checkStockChange(state, next);
-      audit(old, entry); break;
+      break;
     }
     case 'member.save': {
       if (!actor.isOwner) fail('Only the estate owner can manage accounts.');

@@ -1,15 +1,24 @@
 import { farmReport, reportPeriod } from '../lib/farm-report';
+import { enterpriseSales } from '../lib/enterprise-sales';
 import { livestockCsv } from '../lib/livestock-report';
 import type { LivestockEntry } from '../lib/livestock';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildAnalytics, analyticsRange, previousAnalyticsRange } from '../lib/analytics';
+import { buildAnalytics, analyticsRange, analyticsWeek, previousAnalyticsRange } from '../lib/analytics';
 import { applyAction, emptyState } from '../lib/domain';
 import { summaryCsv } from '../lib/analytics-csv';
 import { addDays } from '../lib/format';
 import type { EstateState, Person, FoodEntry, CoffeeEntry } from '../lib/types';
 
 const MON='2026-12-07', TUE='2026-12-08', WED='2026-12-09';
+test('analytics defaults to the selected Kampala week without future dates',()=>{
+  assert.deepEqual(analyticsWeek(MON),{from:MON,to:MON,days:1});
+  assert.deepEqual(analyticsWeek(WED),{from:MON,to:WED,days:3});
+  assert.deepEqual(analyticsWeek('2027-01-01'),{from:'2026-12-28',to:'2027-01-01',days:5});
+  assert.deepEqual(analyticsWeek('2027-01-01',MON),{from:MON,to:'2026-12-13',days:7});
+  assert.deepEqual(analyticsWeek('2026-12-13'),{from:MON,to:'2026-12-13',days:7});
+  assert.deepEqual(analyticsWeek(WED,'2026-12-14'),analyticsWeek(WED));
+});
 const NOW=new Date('2026-12-09T04:30:00Z'); // 07:30 Uganda time
 const afterCutoff=new Date('2026-12-09T06:10:00Z'); // 09:10 Uganda time
 const person=(id:string,team:Person['team'],recruitedOn=MON):Person=>({id,workerNo:id,name:id,kind:'casual',team,active:true,recruitmentWeek:MON,recruitedOn,recruitmentSequence:1});
@@ -43,6 +52,23 @@ function stock(): EstateState {
   s.sales=[{id:'sale',date:TUE,crop:'coffee',buyer:'Buyer',product:'Coffee',quantity:20,unit:'kg',price:2000,total:40000,received:30000,reference:'sale-ref'}];
   return s;
 }
+
+test('enterprise sales separate invoice dates, collections, livestock cash and pending sales',()=>{
+  const s=stock();
+  s.audit.push({id:'collection',actor:'c',actorId:'c',at:WED,action:'sale.collect',
+    detail:JSON.stringify({after:{id:'sale'},context:{date:WED,amount:30000}})});
+  const invoice:LivestockEntry={id:'milk',kind:'sale',date:TUE,product:'milk',quantity:1,total:2000,
+    amount:500,status:'approved',recordedAt:TUE,recordedBy:'clerk',recordedName:'Clerk',reviewedBy:'manager',note:''};
+  s.livestockEntries=[invoice,{...invoice,id:'pending',status:'pending',amount:1000},
+    {...invoice,id:'handover',date:WED,kind:'handover',product:undefined,quantity:undefined,recordedBy:'manager',amount:300}];
+  const sold=enterpriseSales(s,MON,TUE,WED);
+  assert.deepEqual(sold.rows.filter(r=>r.value),[{label:'Coffee',value:40000},{label:'Milk',value:2000}]);
+  assert.deepEqual([sold.total,sold.collected,sold.due,sold.livestock.awaiting],[42000,500,41500,1000]);
+  const later=enterpriseSales(s,WED,WED,WED);
+  assert.deepEqual([later.total,later.collected,later.due,later.livestock.held],[0,30000,11500,200]);
+  s.audit=[];
+  assert.equal(enterpriseSales(s,MON,TUE,WED).due,null);
+});
 
 test('analytics validates inclusive dates, prevents extremely long or inverted periods',()=>{
   assert.deepEqual(analyticsRange(MON,TUE),{from:MON,to:TUE,days:2});
@@ -107,11 +133,14 @@ test('analytics separates earnings from cash paid, counts cash held through as-o
 test('dated receipts and supplier payments stay in their cash periods, including older invoices', () => {
   let state = stock();
   state.sales[0].received = 0;
+  const manager={id:'m',name:'Manager',email:'m@test',roles:['manager' as const]};
+  state.members.push({...manager,authUserId:manager.id,active:true});
   state.expenses[0].paid = 0;
   const later = '2026-12-14', now = new Date('2026-12-16T09:00:00Z');
   for (const [date, collection, payment] of [[TUE, 30000, 20000], [later, 10000, 60000]] as const) {
     const actor = { id: 'c', name: 'Clerk', email: 'c@test', today: later, roles: ['clerk' as const] };
-    state = applyAction(state, { type: 'sale.collect', payload: { id:'sale', amount:collection, reference:'sale-'+date, date } }, actor, now);
+    state = applyAction(state, { type: 'sale.collect', payload: { id:'sale', amount:collection, reference:'sale-'+date, date, managerEmail:manager.email,method:'cash' } }, actor, now);
+    state = applyAction(state, {type:'sale.review',payload:{id:state.coffeeTransactions!.at(-1)!.id,decision:'approve'}},manager,now);
     state = applyAction(state, { type: 'expense.pay', payload: { id:'approved-exp', amount:payment, reference:'supplier-'+date, date } }, actor, now);
   }
   const first = buildAnalytics(state, MON, '2026-12-13', now);
@@ -195,7 +224,7 @@ test('farm summary isolates drafts, shows only matched factory variance and avoi
   const before=structuredClone(s);
   const r=farmReport(s,manager,MON,WED,NOW);
   assert.equal(r.scope,'estate');
-  assert.deepEqual(r.hass,{kg:44,fruits:15,crates:3,batches:1});
+  assert.deepEqual(r.hass,{kg:44,rejectedKg:0,paidToDirector:0,pendingPayments:0,fruits:15,crates:3,batches:1});
   assert.equal(r.production[0].quantity,44);
   assert.equal(r.pending.hass,1);
   assert.equal(r.tea.pendingKg,2);
@@ -259,6 +288,25 @@ test('livestock report separates period movements, reserved stock, collections a
   const report=farmReport(s,manager,TUE,TUE,NOW);
   assert.equal(report.scope,'estate');
   const l=report.livestock;
+  const analytics=buildAnalytics(s,TUE,TUE,NOW);
+  assert.deepEqual(analytics.livestock,l);
+  assert.equal(analytics.pending.livestock,1);
+  assert.deepEqual([analytics.daily[0].milk,analytics.daily[0].eggs],[6.321,31]);
+  assert.deepEqual([analytics.series[0].milk,analytics.series[0].eggs],[6.321,31]);
+  const exported=summaryCsv(analytics);
+  assert.deepEqual(exported.find(row=>row[0]===TUE)?.slice(-2),[6.321,31]);
+  assert.ok(exported.some(row=>row[0]==='Net collections in period UGX' && row[1]===5000));
+  assert.deepEqual(exported.find(row=>row.includes('Carried in')),
+    ['Product','Unit','Carried in','Added','Produced','Sold','Estate use','Lost','Closing']);
+  assert.deepEqual(exported.find(row=>row[0]==='Eggs' && row[1]==='count'),['Eggs','count',29,0,31,30,0,0,30]);
+  assert.ok(!exported.some(row=>row.includes('Held by managers UGX')));
+  assert.deepEqual(summaryCsv(analytics,true).find(row=>row[0]==='Eggs' && row[1]==='count'),
+    ['Eggs','count',29,0,31,30,0,0,30,30,0]);
+  assert.ok(summaryCsv(analytics,true).some(row=>row[0]==='Held by managers UGX' && row[1]===2000));
+  assert.doesNotMatch(JSON.stringify(exported),/Private buyer|Private register/);
+  const nextDay=buildAnalytics(s,WED,WED,NOW);
+  assert.deepEqual([nextDay.series[0].milk,nextDay.series[0].eggs],[null,null]);
+  assert.deepEqual([nextDay.livestock.sales,nextDay.livestock.collected],[0,7000]);
   assert.equal(report.pending.livestock,1);
   assert.deepEqual(l.rows.find(row=>row.product==='eggs'),{product:'eggs',opening:29,added:0,produced:31,
     sold:30,used:0,lost:0,closing:30,reserved:30,available:0,value:12000,received:5000,outstanding:7000});
@@ -277,7 +325,62 @@ test('livestock report separates period movements, reserved stock, collections a
   assert.equal(corrected.livestock.sales,0);
   assert.equal(corrected.livestock.held,0);
   assert.equal(corrected.livestock.rows.find(row=>row.product==='eggs')?.closing,60);
+  const restored=buildAnalytics(s,WED,WED,NOW).livestock.rows.find(row=>row.product==='eggs')!;
+  assert.deepEqual([restored.opening,restored.added,restored.sold,restored.closing],[30,30,0,60]);
   assert.deepEqual(farmReport(s,manager,TUE,TUE,NOW),report,'later reversal leaves the earlier cutoff unchanged');
+});
+
+test('weekly inventory carries in earlier stock without listing earlier activity and rebases custom dates',()=>{
+  const s=emptyState();
+  const previous='2026-12-24', start='2026-12-28', end='2027-01-01', now=new Date('2027-01-02T08:00:00Z');
+  const egg:LivestockEntry={id:'before',kind:'production',product:'eggs',date:previous,quantity:284,
+    status:'approved',recordedAt:previous,recordedBy:'c',recordedName:'Clerk',note:''};
+  s.livestockEntries=[egg,{...egg,id:'older-sale',kind:'sale',quantity:30,total:12000},
+    {...egg,id:'week',date:start,quantity:1185},{...egg,id:'sold',date:end,kind:'sale',quantity:1380,total:598000},
+    {...egg,id:'loss',date:end,kind:'loss',quantity:32},{...egg,id:'next',date:'2027-01-02',quantity:99}];
+  const weekly=buildAnalytics(s,start,end,now);
+  const csv=summaryCsv(weekly);
+  assert.deepEqual(csv.find(r=>r[0]==='Eggs' && r[1]==='count'),['Eggs','count',254,0,1185,1380,0,32,27]);
+  assert.equal(weekly.livestock.sales,598000);
+  assert.deepEqual(weekly.livestock.dailyProduction.map(d=>d.date),[start]);
+  assert.ok(!csv.some(r=>r[0]===previous));
+  const custom=buildAnalytics(s,previous,end,now).livestock.rows.find(r=>r.product==='eggs')!;
+  assert.deepEqual([custom.opening,custom.produced,custom.sold,custom.lost,custom.closing],[0,1469,1410,32,27]);
+});
+
+test('weekly milk includes partial approved sessions and distinguishes a missing milking from zero',()=>{
+  const s=emptyState();
+  const entry:LivestockEntry={id:'am',animalId:'cow',kind:'production',product:'milk',date:MON,session:'morning',
+    quantity:139,status:'approved',note:'',recordedAt:MON,recordedName:'Clerk',recordedBy:'c'};
+  s.livestockEntries=[entry,{...entry,id:'pending',session:'evening',quantity:12,status:'pending'},
+    {...entry,id:'next',date:TUE,quantity:20},{...entry,id:'zero',date:TUE,quantity:0,session:'evening'}];
+  const data=buildAnalytics(s,MON,WED,NOW);
+  assert.equal(data.livestock.milk,159);
+  assert.deepEqual(data.livestock.dailyProduction.map(d=>[d.morning,d.evening,d.partialMilk]),[[139,null,true],[20,0,false]]);
+  const csv=summaryCsv(data);
+  assert.deepEqual(csv.find(r=>r[0]===MON)?.slice(-5),[139,'','Partial',139,'']);
+  assert.deepEqual(csv.find(r=>r[0]===TUE)?.slice(-5),[20,0,'',20,'']);
+  assert.deepEqual(csv.find(r=>r[0]===WED)?.slice(-5),['','','','','']);
+});
+
+test('livestock trends aggregate approved sessions across Sundays and respect reversal dates',()=>{
+  const s=emptyState();
+  const sunday='2026-12-06';
+  const production:LivestockEntry={id:'am',kind:'production',product:'milk',quantity:4.125,date:sunday,
+    session:'morning',status:'approved',recordedAt:sunday,recordedBy:'clerk',recordedName:'Clerk',note:''};
+  s.livestockEntries=[production,{...production,id:'pm',quantity:2.375,session:'evening'},
+    {...production,id:'pending',status:'pending',quantity:50},
+    {...production,id:'eggs',product:'eggs',session:'morning',quantity:25},
+    {...production,id:'eggs2',product:'eggs',session:'evening',quantity:15},
+    {...production,id:'correction',kind:'reversal',saleId:'eggs2',date:MON,quantity:undefined}];
+  assert.equal(buildAnalytics(s,sunday,sunday,NOW).livestock.eggs,40);
+  for(const n of [7,90,365]){
+    const a=buildAnalytics(s,addDays(WED,1-n),WED,NOW);
+    assert.equal(a.livestock.milk,6.5);
+    assert.equal(a.livestock.eggs,25);
+    assert.equal(a.series.reduce((sum,row)=>sum+(row.eggs??0),0),25);
+    assert.equal(a.series.reduce((sum,row)=>sum+(row.milk??0),0),6.5);
+  }
 });
 
 test('team report excludes individual workers and all financial, store and other team sections',()=>{

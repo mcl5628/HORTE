@@ -184,7 +184,8 @@ test('crop entries protect work dates through review, allow cancellation and rec
 });
 
 test('production protects its own date while other days can still close', () => {
-  const s = act(base(), 'production.save', { crop: 'coffee', date: weekStart, block: 'C1', quantity: 60, unit: 'kg' });
+  const s = base();
+  s.production.push({id:'earlier',crop:'coffee',date:weekStart,block:'C1',quantity:60,unit:'kg',grade:'Cherry',notes:''});
   act(s, 'calendar.save', { days }, manager);
   assert.throws(() => act(s, 'calendar.save', { days: ['holiday', ...days.slice(1)] }, manager), /coffee production/);
 });

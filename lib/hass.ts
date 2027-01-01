@@ -77,7 +77,7 @@ const normalized = (value = '') => cleanName(value).toLowerCase();
 function assertDistinctHassEntry(rows: HassEntry[], entry: HassEntry) {
   const duplicate = rows.some(row => {
     if (row.id === entry.id || row.status === 'cancelled' || row.kind !== entry.kind ||
-        row.date !== entry.date || row.quantity !== entry.quantity ||
+        row.date !== entry.date || (entry.kind==='input' && row.quantity !== entry.quantity) ||
         normalized(row.reference) !== normalized(entry.reference) ||
         normalized(row.block) !== normalized(entry.block)) return false;
     if (entry.kind === 'harvest') return normalized(row.grade) === normalized(entry.grade);
@@ -114,6 +114,7 @@ export function hassSummary(state: EstateState, from: string, to: string) {
     rows,
     inputs: inputs.length,
     harvestBatches: harvests.length,
+    rejectedKg: round(harvests.reduce((sum,item)=>sum+(normalized(item.grade)==='rejected'?item.quantity:0),0)),
     harvestedKg: round(harvests.reduce((sum, item) => sum + item.quantity, 0)),
     fruits: harvests.reduce((sum, item) => sum + (item.fruitCount || 0), 0),
     crates: harvests.reduce((sum, item) => sum + (item.crates || 0), 0),

@@ -115,7 +115,7 @@ export function AccountAccess({ actor, state, busy, dispatch, notify, onNavigate
           <ul className="stack" style={{paddingLeft:18,overflowWrap:'anywhere'}}>
             {warnings.map(({detail,view,target},i) => <li key={i}>{detail}
               {view && onNavigate && <div><Button variant="secondary" disabled={busy} onClick={()=>onNavigate(view,target)}>
-                {view === 'livestock' ? 'Review livestock' : target?.payrollTab === 'cash' ? 'Review payroll cash' : 'Review transfers'}
+                {view === 'production' ? 'Review livestock proceeds' : target?.payrollTab === 'cash' ? 'Review payroll cash' : 'Review transfers'}
               </Button></div>}
             </li>)}
           </ul>

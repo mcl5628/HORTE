@@ -4,7 +4,6 @@ import { casualClock } from './casual-register';
 import { foodReport } from './food';
 import { addDays, mondayOf } from './format';
 import { hassSummary } from './hass';
-import { livestockReport } from './livestock-report';
 import { inputLedger, teaStockBalances, teaStockKey, lowStock } from './tea-inputs';
 import type { Actor, EstateState } from './types';
 
@@ -117,7 +116,7 @@ export function farmReport(state: EstateState, actor: Actor, from: string, to: s
     };
   }
   const hass = hassSummary(state, from, to);
-  const livestock = livestockReport(state, from, to);
+  const livestock = a.livestock;
   const food = foodReport(state, from, to);
   const inputs = inputReport(state, from, to);
   const pending = (rows: { date: string; status: string }[]) =>
@@ -146,7 +145,7 @@ export function farmReport(state: EstateState, actor: Actor, from: string, to: s
       recovery: a.coffee.meanRecoveryPct,
       paired: a.coffee.dryingRecoveryPairs,
     },
-    hass: { kg: hass.harvestedKg, fruits: hass.fruits, crates: hass.crates, batches: hass.harvestBatches },
+    hass: { kg: hass.harvestedKg, rejectedKg:hass.rejectedKg, paidToDirector:a.hass.paidToDirector, pendingPayments:a.hass.pendingPayments, fruits: hass.fruits, crates: hass.crates, batches: hass.harvestBatches },
     production: [...other.values()],
     workforce: {
       sectors: w.sector,
@@ -182,7 +181,7 @@ export function farmReport(state: EstateState, actor: Actor, from: string, to: s
       expenses: a.expenses.awaitingCount,
       livestock: livestock.pending,
       coffee: pending(state.coffeeEntries || []),
-      hass: pending(state.hassEntries || []),
+      hass: a.pending.hass,
       storeAndTea: pending(state.teaInputEntries || []) + pending(state.feedEntries || []),
       food: food.pendingCount + food.returnedCount,
     },

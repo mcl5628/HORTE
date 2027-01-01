@@ -50,6 +50,11 @@ export const movements = {
 };
 export type Movement = keyof typeof movements;
 
+export function livestockFinanceTab(kind: Movement) {
+  if (kind === 'handover') return 'Handovers';
+  if (kind === 'sale' || kind === 'payment' || kind === 'reversal') return 'Livestock sales';
+}
+
 export interface LivestockEntry {
   id: string;
   kind: Movement;
@@ -80,6 +85,8 @@ export interface LivestockEntry {
   priceId?: string;
   total?: number;
   saleId?: string;
+  hassInvoice?:boolean;
+  coffeeInvoice?: boolean;
   amount?: number;
   method?: 'cash' | 'mobile';
   reference?: string;

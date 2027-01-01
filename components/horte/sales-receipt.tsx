@@ -83,7 +83,7 @@ export function SalesReceipt({state,sale,paid,dispatch,embedded=false}: {
     if (!doc || saving || printing !== null) return;
     setSaving(true);
     try {
-      if (sale.receiptSerial && !await dispatch('receipt.print', {
+      if ((sale.receiptSerial || !('kind' in sale)) && !await dispatch('receipt.print', {
         id:sale.id, receiptSerial:sale.receiptSerial, received:doc.received,
       })) return;
       setPrinting(duplicate);

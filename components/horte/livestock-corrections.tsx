@@ -6,10 +6,15 @@ import { activeHolderIds, custodyIssues, livestockSummary, products, type Livest
 import { receivingManagers } from '@/lib/mobile-money';
 import { saleReference } from '@/lib/sales-receipt';
 import { money, prettyDate } from '@/lib/format';
-import { Button, Field, Help, Input, Modal, Panel, Select, Submit } from './ui';
+import { Badge, Button, DisclosurePanel, Field, Help, Input, Modal, Select, Submit } from './ui';
 
 type Summary = ReturnType<typeof livestockSummary>;
 export type Correction = { kind: 'reversal' | 'resolve'; id: string } | { kind: 'recover'; id: string };
+
+function coffeeInvoiceLabel(props:PageProps, entry:LivestockEntry) {
+  const invoice=props.state.sales.find(s=>s.crop==='coffee' && s.id===entry.saleId);
+  return invoice && [saleReference(invoice),invoice.buyer,prettyDate(invoice.date),invoice.product,money(invoice.total)].join(' · ');
+}
 
 function invoiceLabel(sale: LivestockEntry) {
   return [saleReference(sale), sale.buyer, prettyDate(sale.date), products[sale.product!], sale.animalLabel, money(sale.total!)].filter(Boolean).join(' · ');
@@ -18,8 +23,8 @@ function invoiceLabel(sale: LivestockEntry) {
 export function CustodyPanel({ props, summary, open }: { props: PageProps; summary: Summary; open: (request: Correction) => void }) {
   const { funds, pending } = custodyIssues(props.state,summary);
   if (!funds.length && !pending.length) return null;
-  return <Panel className="panel-pad stack">
-    <h2>Inactive manager · Unresolved proceeds</h2>
+  return <DisclosurePanel title="Inactive manager · Unresolved proceeds" badge={<Badge tone="amber">{funds.length + pending.length} unresolved</Badge>}>
+    <div className="panel-pad stack">
     {funds.map(([id,h]) => <div key={id} className="heading-actions">
       <strong>{h.name} · {money(h.held - h.pending)} outstanding</strong>
       <Button variant="secondary" onClick={() => open({kind:'recover',id})}>Record recovery</Button>
@@ -27,11 +32,12 @@ export function CustodyPanel({ props, summary, open }: { props: PageProps; summa
     {pending.map(e => {
       const sale = e.kind === 'sale' ? e : summary.sales.find(row => row.sale.id === e.saleId)?.sale;
       return <div key={e.id} className="stack">
-        <div>{sale && invoiceLabel(sale)}<p>{e.managerName} · {money(e.amount!)} unconfirmed · {e.reference}</p></div>
+        <div>{sale ? invoiceLabel(sale) : coffeeInvoiceLabel(props,e)}<p>{e.managerName} · {money(e.amount!)} unconfirmed · {e.reference}</p></div>
         <div><Button variant="secondary" onClick={() => open({kind:'resolve',id:e.id})}>Resolve receipt</Button></div>
       </div>;
     })}
-  </Panel>;
+    </div>
+  </DisclosurePanel>;
 }
 
 export function CorrectionForm({ props, summary, request, close }: {
@@ -61,7 +67,7 @@ export function CorrectionForm({ props, summary, request, close }: {
   }
   return <Modal open title={title} onClose={close}>
     <form className="stack" onSubmit={submit}>
-      {entry && <strong>{invoiceLabel(invoice?.sale || entry)}</strong>}
+      {entry && <strong>{coffeeInvoiceLabel(props,entry) || invoiceLabel(invoice?.sale || entry)}</strong>}
       {kind === 'reversal' && invoice && <>
         <Help>Director approval voids this invoice, clears the buyer balance and restores the entire quantity. Record the correct sale separately after approval.</Help>
         <label><input type="checkbox" name="stockVerified" required/> I verified that the full quantity is back in estate stock.</label>

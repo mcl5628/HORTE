@@ -2,32 +2,28 @@
 
 import { useMemo, useState } from 'react';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { addDays, number, prettyDate } from '@/lib/format';
+import { number, prettyDate } from '@/lib/format';
 import { animalLabel, animalRegister, eggIntervals, sessionNames, type Species } from '@/lib/animals';
 import { approvedValue, curveData, sessionIndex, trend } from '@/lib/animal-production';
 import type { LivestockEntry } from '@/lib/livestock';
 import { eggLabel } from '@/lib/eggs';
-import { Badge, Button, Empty, Field, Help, Input, Panel, Select } from './ui';
+import { Badge, Button, Empty, Field, Panel, Select } from './ui';
 
 const colours = ['#246649','#bf6a24','#3e68a5','#984f85','#178286','#805c31','#5e50ad','#7c9226'];
 const day = (s: string) => prettyDate(s,{ day:'numeric',month:'short' });
 const show = (v: number | null) => v == null ? '—' : number(v,3);
 
-export function AnimalAnalytics({ entries, today, initial }: { entries: LivestockEntry[]; today: string; initial: string }) {
+export function AnimalAnalytics({ entries, today, initial, start, end }: {
+  entries: LivestockEntry[]; today: string; initial: string; start: string; end: string;
+}) {
   const [species,setSpecies] = useState<Species>(() => animalRegister(entries).find(a => a.id === initial)?.species || 'cattle');
   const [selected,setSelected] = useState<string[]>(initial ? [initial] : []);
   const [mode,setMode] = useState('compare');
-  const [range,setRange] = useState('30');
-  const [from,setFrom] = useState(addDays(today,-29));
-  const [to,setTo] = useState(today);
   const milk = species === 'cattle', unit = milk ? ' L' : ' eggs';
   const display = (value: number) => milk ? show(value) + unit : eggLabel(value);
-  const start = range === 'custom' ? from : addDays(today,1-Number(range));
-  const end = range === 'custom' ? to : today;
-  const valid = !!start && !!end && start <= end && end <= today && start >= '1900-01-01' && addDays(start,365) >= end;
-  const { rows, producers } = useMemo(() => valid ? curveData(entries,species,start,end) : { rows:[], producers:[] },
-    [valid, entries,species,start,end]);
-  const sessions = sessionIndex(entries);
+  const through = useMemo(() => entries.filter(e => e.date <= end), [entries,end]);
+  const { rows, producers, periodTotals } = useMemo(() => curveData(through,species,start,end), [through,species,start,end]);
+  const sessions = sessionIndex(through);
   const focus = selected.length ? producers.filter(a => selected.includes(a.id)) : producers;
   const single = focus[0];
   const split = mode === 'sessions';
@@ -49,7 +45,7 @@ export function AnimalAnalytics({ entries, today, initial }: { entries: Livestoc
     const day = latest ? sessions(latest, a.id) : {};
     const inProgress = !milk && (Object.values(day).some(e => e.status === 'pending') ||
       (latest === today && !day.daily && !day.evening));
-    return { a, ...stats, inProgress };
+    return { a, ...stats, inProgress, recorded: periodTotals.get(a.id) };
   });
   const visibleStats = allStats.filter(s => herd || (split ? s.a.id === single?.id : focus.includes(s.a)));
   const hasPoints = herd ? rows.some(r => r.herd != null) : split ? points.some(p => p.morning != null || p.afternoon != null || p.evening != null)
@@ -65,15 +61,7 @@ export function AnimalAnalytics({ entries, today, initial }: { entries: Livestoc
           <option value="sessions">{milk ? 'Morning vs evening' : 'Compare collection intervals'}</option>
           <option value="herd">{milk ? 'Whole herd' : 'All batches combined'}</option>
         </Select></Field>
-        <Field label="Period"><Select value={range} onChange={e => setRange(e.target.value)}>
-          {[7,30,90].map(n => <option key={n} value={n}>Last {n} days</option>)}<option value="custom">Custom dates</option>
-        </Select></Field>
-        {range === 'custom' && <>
-          <Field label="From"><Input type="date" value={from} max={to} onChange={e => setFrom(e.target.value)}/></Field>
-          <Field label="Through"><Input type="date" value={to} max={today} min={from} onChange={e => setTo(e.target.value)}/></Field>
-        </>}
       </div>
-      {!valid ? <Help>Choose a valid period of up to 366 days ending today or earlier.</Help> : <>
         {!herd && (split ? <Field label={milk ? 'Cow' : 'Batch'}><Select value={single?.id || ''} onChange={e => setSelected([e.target.value])}>
           {producers.map(a => <option key={a.id} value={a.id}>{animalLabel(a)}</option>)}</Select></Field> :
           <div className="heading-actions"><Button variant={selected.length ? 'secondary' : 'primary'} onClick={() => setSelected([])}>All</Button>
@@ -98,12 +86,13 @@ export function AnimalAnalytics({ entries, today, initial }: { entries: Livestoc
                 strokeWidth={2} strokeDasharray="5 4" dot={false} connectNulls={false} isAnimationActive={false}/>}
             </LineChart>
           </ResponsiveContainer>
-        </div> : <Empty title="No approved points to plot" description="Check production records, selected animals or the date range."/>}
-      </>}
+        </div> : milk && !split && visibleStats.some(s=>s.recorded) ?
+          <Empty title="No complete days to plot" description="Approved milk is included below. Choose Morning vs evening to see individual sessions."/> :
+          <Empty title="No approved points to plot" description="Check production records, selected animals or the date range."/>}
     </Panel>
     {visibleStats.length > 0 && <Panel>
       <div className="panel-header"><div><h2>Daily performance</h2>
-        <p>{milk ? 'Latest complete day compared with the previous calendar day. A decline of 20% or more against seven complete prior days is flagged.' :
+        <p>{milk ? 'Period totals include all approved milk. Daily averages and changes use complete days only.' :
           'Daily totals include approved collections. The change is held while approvals are pending or today’s evening collection is outstanding.'}</p></div></div>
       <div className="table-wrap"><table className="data-table"><thead><tr><th>{milk ? 'Cow' : 'Batch'}</th><th>Latest</th><th>Change</th>
         <th>Daily average</th><th>{milk ? 'Complete days' : 'Days recorded'}</th><th>Period total</th></tr></thead>
@@ -112,7 +101,9 @@ export function AnimalAnalytics({ entries, today, initial }: { entries: Livestoc
           <td>{s.inProgress ? <Badge tone="blue">In progress</Badge> : <><Badge tone={s.delta == null || s.delta === 0 ? 'neutral' : s.delta > 0 ? 'green' : 'red'}>
             {s.delta == null ? 'No comparison' : s.delta === 0 ? 'Stable' : (s.delta > 0 ? '↑ +' : '↓ ') + show(s.delta) + unit}</Badge>
             {s.falling && <div><Badge tone="amber">Below 7-day average by ≥20%</Badge></div>}</>}</td>
-          <td>{show(s.mean)}</td><td>{s.count}</td><td>{s.count ? display(s.sum) : '—'}</td></tr>)}</tbody>
+          <td>{show(s.mean)}</td><td>{s.count}</td><td>{s.recorded ? display(s.recorded.quantity) : '—'}
+            {!!s.recorded?.partialDays && <small>Includes {s.recorded.partialDays} partial {s.recorded.partialDays===1?'day':'days'}</small>}
+          </td></tr>)}</tbody>
       </table></div>
     </Panel>}
   </div>;

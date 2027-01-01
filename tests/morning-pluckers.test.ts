@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyAction, emptyState, getWeek } from '../lib/domain';
 import { calculateDailyFood } from '../lib/food-calculator';
-import { morningPluckerCheckInOpen, morningPluckerRoster } from '../lib/morning-pluckers';
+import { overviewDeliveries } from '../lib/overview';
+import { buildAnalytics } from '../lib/analytics';
+import { morningPluckerCheckInOpen, morningPluckerRoster, morningWeighingZeros } from '../lib/morning-pluckers';
 import { previousWeekDrafts } from '../lib/drafts';
 import { attentionVisible, buildAttention, floatingAttention } from '../lib/attention';
 import type { Actor, EstateState, Person } from '../lib/types';
@@ -125,6 +127,61 @@ test('morning: 10am cutoff is independent of casual 8am cutoff and wages',()=>{
   let s=init();assert.equal(morningPluckerCheckInOpen(s,DATE,instant('08:30:00')),true);
   s=mark(s,'p1',true,'09:00:00');const cashBefore=s.cash.length;
   assert.equal(s.cash.length,cashBefore);assert.equal(s.weighings.length,0);
+});
+
+test('weighing defaults follow explicit absences and corrections, never an untouched register',()=>{
+  let s=init();
+  assert.equal(morningWeighingZeros(s,DATE).size,0);
+  s=mark(s,'p1',false);
+  assert.deepEqual([...morningWeighingZeros(s,DATE)],['p1']);
+  assert.equal(morningWeighingZeros(s,'2026-12-15').size,0);
+  s=mark(s,'p1',true);
+  assert.equal(morningWeighingZeros(s,DATE).size,0);
+  assert.throws(()=>act(s,'plucker.createReport',{weekStart:WEEK,date:DATE,entries:[]},instant('16:30')),/every eligible/);
+});
+
+test('all absent fills the entire daily sheet without submitting a leaf report or delivery early',()=>{
+  const s=report(init());
+  assert.deepEqual([...morningWeighingZeros(s,DATE)],['p1','p2','p3']);
+  assert.equal(s.weighings.length,0);
+  assert.equal(s.dailyPluckingReports?.length,0);
+  assert.equal(s.deliveries.length,0);
+  const saved=act(s,'plucker.createReport',{weekStart:WEEK,date:DATE,entries:[]},instant('16:30'));
+  assert.deepEqual(saved.dailyPluckingReports![0].rows.map(r=>r.kg),[0,0,0]);
+  assert.equal(saved.dailyPluckingReports![0].totalKg,0);
+  assert.equal(saved.attendance.filter(a=>a.status==='no_work').length,3);
+  assert.equal(saved.deliveries[0].allocations.length,0);
+  assert.equal(morningWeighingZeros(saved,DATE).size,0);
+  const overview=overviewDeliveries(saved,WEEK,[DATE]);
+  assert.equal(overview.recent[0].comparison.status,'No leaf');
+  assert.equal(overview.pending.length,0);
+  assert.equal(buildAnalytics(saved,DATE,DATE).pending.factoryReceipts,0);
+  assert.ok(!buildAttention(saved,clerk,instant('12:00','2026-12-15')).some(a=>a.id==='factory-receipts'));
+  assert.ok(!previousWeekDrafts(saved,clerk,instant('12:00','2026-12-21')).some(d=>d.kind==='receipt'));
+});
+
+test('a mixed morning fills absences only, leaving present workers and later recruits for weighing',()=>{
+  const s=report(mark(init(),'p1',true));
+  s.people.push({...s.people[0],id:'p4',workerNo:'PLC-004'});
+  assert.deepEqual([...morningWeighingZeros(s,DATE)],['p2','p3']);
+  const save=(entries:unknown[])=>act(s,'plucker.createReport',{weekStart:WEEK,date:DATE,entries},instant('16:30'));
+  assert.throws(()=>save([{personId:'p1',kg:9}]),/every eligible/);
+  assert.throws(()=>save([{personId:'p4',kg:4}]),/every eligible/);
+  const saved=save([{personId:'p1',kg:9},{personId:'p4',kg:4}]);
+  assert.deepEqual(saved.dailyPluckingReports![0].rows.map(r=>r.kg),[9,0,0,4]);
+  assert.equal(saved.dailyPluckingReports![0].totalKg,13);
+  assert.equal(saved.deliveries[0].allocations.length,2);
+  const overview=overviewDeliveries(saved,WEEK,[DATE]);
+  assert.equal(overview.recent[0].comparison.status,'Awaiting receipt');
+  assert.equal(overview.pending.length,1);
+});
+
+test('a late morning report never zeroes an existing field weight',()=>{
+  let s=act(init(),'plucker.saveDay',{weekStart:WEEK,date:DATE,entries:[{personId:'p2',kg:12}]},instant('12:00'));
+  s=report(s,'12:30');
+  assert.deepEqual([...morningWeighingZeros(s,DATE)],['p1','p3']);
+  assert.throws(()=>act(s,'plucker.createReport',{weekStart:WEEK,date:DATE,entries:[]},instant('16:30')),/every eligible/);
+  assert.equal(s.weighings[0].kg,12);
 });
 
 test('morning: real Create leaf report action preserves morning count, even for different kg earners',()=>{

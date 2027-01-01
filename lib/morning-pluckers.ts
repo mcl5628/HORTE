@@ -22,6 +22,17 @@ export function morningPluckerMark(state: EstateState, personId: string, date: s
   return (state.morningPluckerMarks || []).find(mark => mark.personId === personId && mark.date === date);
 }
 
+// Default only blank weighings. Before submission an untouched checkbox is
+// undecided. Afterwards use the exact roster frozen in the morning report.
+export function morningWeighingZeros(state: EstateState, date: string) {
+  const report = morningPluckerReport(state, date);
+  const ids = new Set(report
+    ? report.rows.filter(row => row.present === false).map(row => row.workerId)
+    : (state.morningPluckerMarks ?? []).filter(mark => mark.date === date && mark.present === false).map(mark => mark.personId));
+  for (const w of state.weighings) if (w.date === date) ids.delete(w.workerId);
+  return ids;
+}
+
 export function morningPluckerCheckInOpen(state: EstateState, date: string, now = new Date()): boolean {
   const clock = casualClock(now);
   return !!state.weeklyPluckerStart && date === clock.today && !closure(state, date) &&

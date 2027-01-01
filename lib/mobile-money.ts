@@ -113,5 +113,5 @@ export function transferReferenceUsed(state: EstateState, reference: string) {
   return state.weeks.some(w => w.transfers?.some(t => transactionKey(t.reference) === key ||
     (t.excessReturn && transactionKey(t.excessReturn.reference) === key))) ||
     state.cash.some(c => c.transferId && transactionKey(c.reference) === key) ||
-    !!state.livestockEntries?.some(e => (e.method === 'mobile' || e.kind === 'reversal') && e.status !== 'rejected' && !!e.reference && transactionKey(e.reference) === key);
+    [...state.livestockEntries ?? [], ...state.coffeeTransactions ?? [], ...state.hassTransactions ?? []].some(e => (e.method === 'mobile' || e.kind === 'reversal') && e.status !== 'rejected' && !!e.reference && transactionKey(e.reference) === key);
 }

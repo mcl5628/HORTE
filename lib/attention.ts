@@ -9,17 +9,17 @@ import { foodStockAlerts } from './food-stock';
 import { canApproveFoodDailyReport, hasOtherIssue } from './food-daily-report';
 import { coffeeCanRecord, coffeeCanApprove } from './coffee';
 import { hassCanRecord, hassCanApprove } from './hass';
-import { canReview, custodyIssues } from './livestock';
+import { canReview, custodyIssues, livestockFinanceTab } from './livestock';
 import { feedForecast, feedingBatches, feedingTaken, feedTitle } from './feed';
 import { teaCanApprove, teaCanRecord, estateStock, lowStock } from './tea-inputs';
 import { morningPluckerReport, morningPluckerRoster, PLUCKER_MORNING_CUTOFF } from './morning-pluckers';
 
-export interface AttentionTarget { storeSection?: StoreSection; weekStart?: string; date?: string; recordId?: string; registerSection?: Team | 'staff'; payrollTab?: 'transfers' | 'reconciliation' | 'forecast' | 'weekly' | 'payments' | 'cash'; }
+export interface AttentionTarget { productionTab?: 'Livestock sales' | 'Handovers' | 'Crop sales'; storeSection?: StoreSection; weekStart?: string; date?: string; recordId?: string; registerSection?: Team | 'staff'; payrollTab?: 'transfers' | 'reconciliation' | 'forecast' | 'weekly' | 'payments' | 'cash'; }
 export interface AttentionItem {
   id: string;
   title: string;
   detail: string;
-  view: 'register' | 'recruitment' | 'tea' | 'tea-inputs' | 'inputs' | 'coffee' | 'hass' | 'livestock' | 'expenses' | 'payroll' | 'drafts';
+  view: 'register' | 'recruitment' | 'tea' | 'tea-inputs' | 'inputs' | 'coffee' | 'hass' | 'livestock' | 'production' | 'expenses' | 'payroll' | 'drafts';
   actionLabel: string;
   count: number;
   /** Stable identities of the individual records represented by a grouped alert. */
@@ -109,17 +109,53 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
     const { funds, pending } = custodyIssues(state);
     if (funds.length || pending.length) mobile.push({
       id: 'livestock-custody', title: 'Inactive manager has unresolved livestock proceeds',
-      detail: 'Verify funds and outstanding buyer receipts on Livestock Overview.', view: 'livestock',
+      detail: 'Verify funds and outstanding buyer receipts in Handovers.', view: 'production', target: {productionTab:'Handovers'},
       actionLabel: 'Resolve proceeds', severity: 'urgent',
       ...group([...funds.map(([id]) => 'holder:' + id), ...pending.map(entry => 'receipt:' + entry.id)]),
     });
   }
+  if (actor.roles.includes('director') && state.coffeeTransactions?.length) {
+    const {funds,pending}=custodyIssues({...state,livestockEntries:state.coffeeTransactions});
+    if (funds.length || pending.length) mobile.push({
+      id:'coffee-custody',title:'Inactive manager has unresolved coffee proceeds',
+      detail:'Verify coffee proceeds and outstanding receipts in Handovers.',view:'production',
+      target:{productionTab:'Handovers',recordId:'coffee-custody'},actionLabel:'Resolve proceeds',severity:'urgent',
+      ...group([...funds.map(([id])=>'holder:'+id),...pending.map(e=>'receipt:'+e.id)]),
+    });
+  }
+  for (const handover of [true,false]) {
+    const entries=(state.coffeeTransactions || []).filter(e=>(e.kind==='handover')===handover && belongsToWeek(e.date) && canReview(e,actor));
+    if (!entries.length) continue;
+    mobile.push({
+      id:handover?'coffee-handovers':'coffee-sales',
+      title:handover?'Coffee proceeds awaiting receipt':'Coffee sales and payments awaiting review',
+      detail:'Confirm payments only after receiving the money.',view:'production',
+      target:{productionTab:handover?'Handovers':'Crop sales',weekStart:week,recordId:entries[0].id},
+      actionLabel:handover?'Review handovers':'Review coffee sales',...records(entries),severity:'warning',expiresAt:nextWeekAt,
+    });
+  }
+  if (actor.roles.includes('director')) {
+    const entries=(state.hassTransactions ?? []).filter(e=>e.status==='pending' && belongsToWeek(e.date) && e.recordedBy!==actor.id);
+    if (entries.length) mobile.push({
+      id:'hass-receipts',title:'Hass sales and payments awaiting confirmation',
+      detail:'Verify the buyer’s payment directly before confirming receipt.',view:'production',
+      target:{productionTab:'Crop sales',weekStart:week,recordId:entries[0].id},
+      actionLabel:'Review Hass sales',...records(entries),severity:'warning',expiresAt:nextWeekAt,
+    });
+  }
   const pendingLivestock = state.livestockEntries?.filter(entry => belongsToWeek(entry.date) && canReview(entry, actor)) || [];
-  if (pendingLivestock.length) mobile.push({
-    id: 'livestock-review', title: actor.roles.includes('director') && !pendingLivestock.some(e => e.kind === 'reversal') ? 'Livestock proceeds awaiting receipt' : 'Livestock entries awaiting review',
-    detail: 'Confirm payments only after receiving the money.', view: 'livestock', actionLabel: 'Review livestock',
-    ...records(pendingLivestock), severity: 'warning', expiresAt: nextWeekAt,
-  });
+  for (const tab of [undefined, 'Livestock sales', 'Handovers'] as const) {
+    const entries = pendingLivestock.filter(e => livestockFinanceTab(e.kind) === tab);
+    if (!entries.length) continue;
+    mobile.push({
+      id: tab === 'Handovers' ? 'livestock-handovers' : tab ? 'livestock-sales' : 'livestock-review',
+      title: tab === 'Handovers' ? 'Livestock proceeds awaiting receipt' : tab ? 'Livestock sales awaiting review' : 'Livestock entries awaiting review',
+      detail: tab ? 'Confirm payments only after receiving the money.' : 'Review animal, production and stock entries.',
+      view: tab ? 'production' : 'livestock', actionLabel: tab ? 'Review ' + tab.toLowerCase() : 'Review livestock',
+      target: {productionTab:tab, weekStart:week, recordId:entries.length === 1 ? entries[0].id : undefined},
+      ...records(entries), severity: 'warning', expiresAt: nextWeekAt,
+    });
+  }
   for (const w of state.weeks) {
     if (actor.roles.includes('manager')) {
       const returns = w.returnRequests?.filter(r => !r.review && r.movement.recordedBy !== actor.id) ?? [];

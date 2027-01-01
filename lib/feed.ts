@@ -275,7 +275,8 @@ export function validatePlan(state: EstateState, plan: FeedPlan) {
 export function feedingBatches(state: EstateState, day: string) {
   if (!day) return [];
   const entries = stockEntries((state.livestockEntries ?? []).filter(e => e.date <= day));
-  const birds = animalRegister(entries, day).filter(a => a.species === 'birds');
+  const birds = animalRegister(entries, day).filter((a): a is typeof a & { stage: BirdStage } =>
+    a.species === 'birds' && Object.hasOwn(birdStages, a.stage));
   // Reserve pending departures just as the livestock sale picker does. A rejection releases them.
   const byId = new Map(birds.map(b => [b.id,b]));
   for (const e of entries) {
@@ -294,6 +295,17 @@ export function feedingBatches(state: EstateState, day: string) {
       }));
       return { ...a, label: animalLabel(a), plan, dailyKg: grams / 1000, sessions };
     });
+}
+
+// Start from the register so stages without a ration still appear in the manager's totals.
+export function rationCoverage(batches: ReturnType<typeof feedingBatches>) {
+  return (Object.keys(birdStages) as BirdStage[]).map(stage => {
+    const group = batches.filter(b => b.stage === stage);
+    return {
+      stage, batches: group, birds: group.reduce((sum, b) => sum + b.count, 0),
+      plan: group[0]?.plan, dailyKg: kgRound(group.reduce((sum, b) => sum + b.dailyKg, 0)),
+    };
+  });
 }
 
 export function feedingTaken(state: EstateState, date: string, batchId: string, session: string, except?: string) {

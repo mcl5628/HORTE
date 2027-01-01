@@ -14,14 +14,16 @@ No new npm dependencies or database migrations are required. The app already dep
 
 ## Dashboard content
 
-- Six KPI cards with comparisons to a preceding equal-length date period: dispatched tea, casual attendance, work-date wages, approved expenses, approved coffee harvest and recorded sales receipts.
+- Analytics opens on the selected week, Monday through Sunday, ending today for the current week. A future selection falls back to the current week. All dates use Uganda time.
+- Milk, eggs and livestock sales appear in the main figures. **Livestock inventory** and the CSV show opening stock, additions, production, sales, estate use, losses and closing stock together for each product. Earlier movements contribute to opening stock without listing earlier transactions. Applying a **Custom period** recalculates the figures for those dates and also shows reservations, available stock, animal counts and financial balances.
+- **Livestock payments** separates sales, buyer collections and director receipts. A collection can relate to an older sale. Pending livestock entries appear under **Completion & review**. The CSV includes livestock totals and daily milk and egg quantities.
 - Field and matched-factory tea performance with receipt coverage and matched-only gain/loss.
 - Tea shamba, Coffee and Hass attendance breakdown; only final daily leaf reports create plucker turnout figures.
 - Actual worker earnings versus cash wage payments, approved payroll, wage cash on hand and outstanding approved wages.
 - Approved expenses by category and unpaid balances; only approved food issues and restocks affect food figures.
 - Approved coffee inputs, harvest, drying and per-linked-batch drying recovery.
 - Recorded sales by crop, pending records, staff and audit activity counts.
-- Date presets (7, 30, 90 days, this year) and inclusive custom date ranges up to 366 days. Historical weeks remain dated as recorded. All business dates are in Uganda time.
+- Choose **Custom period** for the last 7, 30 or 90 days, this year, or an inclusive range of up to 366 days. Apply a range to compare the six main figures with the preceding period of equal length. **This week** or **Selected week** restores the original weekly view.
 - CSV export of KPI figures and daily period data. Exporting is **read-only**.
 
 ## Record definitions and safeguards

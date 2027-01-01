@@ -11,6 +11,7 @@ import { TEAM_LABELS, type PageProps, type Team } from '@/lib/types';
 import { Badge, Button, PageHeading, Panel } from './ui';
 import { ReconciliationSummary } from './payroll-reconciliation';
 import { DIRECT_TRANSFER, totalSent } from '@/lib/mobile-money';
+import { coffeeLedger } from '@/lib/coffee-sales';
 import { livestockSummary } from '@/lib/livestock';
 import { animalRegister } from '@/lib/animals';
 
@@ -168,6 +169,9 @@ function WeeklyWorkers({ report }: { report: DirectorReport }) {
 }
 
 export function DirectorDashboard({ state, actor, weekStart, setWeekStart, onNavigate, picker }: DashboardProps) {
+  const coffee=coffeeLedger(state);
+  const hassPending=(state.hassTransactions || []).filter(e=>e.status==='pending');
+  const coffeeHandover=()=>onNavigate('production',{productionTab:'Handovers',recordId:'coffee-custody'});
   const livestock = livestockSummary(state.livestockEntries);
   const animals = animalRegister(state.livestockEntries || []);
   const milking = animals.filter(a => a.stage === 'milking' && a.count).length;
@@ -221,15 +225,31 @@ export function DirectorDashboard({ state, actor, weekStart, setWeekStart, onNav
       </section>
       <WatchList report={r} weekStart={weekStart} open={onNavigate}/>
     </div>
+    {hassPending.length>0 && <Panel className="director-card">
+      <div className="director-head"><h2>Hass · direct buyer payments</h2>
+        <Button variant="ghost" onClick={()=>onNavigate('production',{productionTab:'Crop sales',recordId:hassPending[0].id})}>Review Hass sales <ArrowUpRight size={15}/></Button>
+      </div>
+      <p>{hassPending.length} awaiting review · {money(hassPending.reduce((n,e)=>n+(e.amount || 0),0))} awaiting your confirmation</p>
+    </Panel>}
+    {!!state.coffeeTransactions?.length && <Panel className="director-card">
+      <div className="director-head"><h2>Coffee · current proceeds</h2>
+        <Button variant="ghost" onClick={coffeeHandover}>Open handovers <ArrowUpRight size={15}/></Button>
+      </div>
+      <div className="director-metrics">
+        <button onClick={coffeeHandover}>With managers <strong>{money(coffee.held)}</strong></button>
+        <button onClick={()=>onNavigate('production',{productionTab:'Crop sales'})}>Awaiting manager receipt <strong>{money(coffee.awaiting)}</strong></button>
+        <button onClick={coffeeHandover}>Awaiting your receipt <strong>{money(coffee.pendingHandover)}</strong></button>
+      </div>
+    </Panel>}
     {!!state.livestockEntries?.length && <Panel className="director-card">
       <div className="director-head"><h2>Livestock · current balances</h2>
         <Button variant="ghost" onClick={() => open('livestock')}>Open livestock <ArrowUpRight size={15}/></Button>
       </div>
       <div className="director-metrics">
-        <button onClick={() => open('livestock')}>With managers<strong>{money(livestock.held)}</strong></button>
-        <button onClick={() => open('livestock')}>Awaiting manager receipt<strong>{money(livestock.awaiting)}</strong></button>
-        <button onClick={() => open('livestock')}>Buyers still owe<strong>{money(livestock.due)}</strong></button>
-        <button onClick={() => open('livestock')}>Awaiting your receipt<strong>{money(livestock.pendingHandover)}</strong></button>
+        <button onClick={() => onNavigate('production',{productionTab:'Handovers',recordId:'livestock-custody'})}>With managers<strong>{money(livestock.held)}</strong></button>
+        <button onClick={() => onNavigate('production',{productionTab:'Livestock sales'})}>Awaiting manager receipt<strong>{money(livestock.awaiting)}</strong></button>
+        <button onClick={() => onNavigate('production',{productionTab:'Livestock sales'})}>Buyers still owe<strong>{money(livestock.due)}</strong></button>
+        <button onClick={() => onNavigate('production',{productionTab:'Handovers',recordId:'livestock-custody'})}>Awaiting your receipt<strong>{money(livestock.pendingHandover)}</strong></button>
       </div>
       <div className="director-cash">
         <span>Total cattle <strong>{number(livestock.stock.cattle)}</strong></span>
@@ -282,7 +302,7 @@ export function DirectorDashboard({ state, actor, weekStart, setWeekStart, onNav
         <p className="director-note">By expense date. Earlier expenses in the requisition stay in their original week.</p>
       </Panel>
       <Panel className="director-card">
-        <div className="director-head"><h2>Crop sales</h2><Button variant="ghost" onClick={() => open('production')}>View sales <ArrowUpRight/></Button></div>
+        <div className="director-head"><h2>Crop sales</h2><Button variant="ghost" onClick={() => onNavigate('production',{weekStart,productionTab:'Crop sales'})}>View sales <ArrowUpRight/></Button></div>
         <Item label="Recorded sales" value={money(sales.recordedTotal)}/>
         <Item label="Collected" value={money(sales.receivedTotal)}/>
         <Item label="Still receivable" value={money(sales.outstandingTotal)} emphasis/>

@@ -226,6 +226,10 @@ function EstateSummary({ r }: { r: EstateReport }) {
               ['Dried coffee', kg(coffee.dried)],
               ['Drying recovery', pct(coffee.recovery)],
               ['Hass harvest', kg(hass.kg)],
+              ['Rejected Hass', kg(hass.rejectedKg)],
+              ['Saleable Hass harvest', kg(hass.kg-hass.rejectedKg)],
+              ['Hass paid directly to director', currency(hass.paidToDirector)],
+              ['Hass awaiting director confirmation', currency(hass.pendingPayments)],
               ['Hass batches', fmt(hass.batches)],
               ['Fruit count / crates', fmt(hass.fruits) + ' / ' + fmt(hass.crates)],
             ]}

@@ -73,7 +73,7 @@ export function ReceiptBook({ state, dispatch }: { state: EstateState; dispatch:
       {!selected ? <div className="book-opening">
         <p className="eyebrow">Book 1 · First available receipt</p>
         <strong>00001</strong><h2>Ready for the first sale</h2>
-        <p>Record a sale in Production &amp; sales or Livestock. HORTE will fill in the receipt number and add the page when you save.</p>
+        <p>Record a sale in Production &amp; sales. HORTE will fill in the receipt number and add the page when you save.</p>
         <Button variant="secondary" onClick={() => {setView('Archive');update(initial);}}>View earlier sales</Button>
       </div> : <>
         <div className="book-turn">
@@ -123,7 +123,7 @@ export function ReceiptBook({ state, dispatch }: { state: EstateState; dispatch:
         <Button variant="ghost" onClick={() => update(initial)}><RotateCcw/>Reset</Button>
       </div>
       {!invalidRange && (!rows.length ? <Empty title={entries.length ? 'No matching sales' : 'No sales yet'}
-        description={entries.length ? 'Change the filters or reset the book.' : archive ? 'No earlier sales are available.' : 'Record sales in Production & sales or Livestock.'}/> :
+        description={entries.length ? 'Change the filters or reset the book.' : archive ? 'No earlier sales are available.' : 'Record sales in Production & sales.'}/> :
         <ul className="book-list">
           {rows.slice(start, start + pageSize).map(row => <li key={row.product + '-' + row.sale.id}>
             <div className="book-sale"><strong>{row.buyer}</strong><span>{prettyDate(row.date)} · {row.item}</span>
@@ -133,7 +133,7 @@ export function ReceiptBook({ state, dispatch }: { state: EstateState; dispatch:
             <div className="book-amount"><strong>{money(row.total)}</strong>
               {!row.stamp && row.balance > 0 && <span>{money(row.balance)} due</span>}
               {row.pending > 0 && <small>{money(row.pending)} pending</small>}</div>
-            {row.receiptSerial ? <Button variant="secondary" onClick={() => showPage(row.receiptSerial!)}>Open page</Button> :
+            {row.receiptSerial ? <Button variant="secondary" onClick={() => showPage(row.receiptSerial!)}>Open page</Button> : row.stamp ? <span>{row.stamp} · {row.reason}</span> :
               <SalesReceipt state={state} sale={row.sale} paid={row.received} dispatch={dispatch}/>}
           </li>)}
         </ul>)}

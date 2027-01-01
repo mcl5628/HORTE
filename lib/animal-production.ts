@@ -30,6 +30,8 @@ export function dayTotal(row: Sessions, species: Species) {
 }
 export function curveData(entries: LivestockEntry[], species: Species, start: string, end: string) {
   const sessions = sessionIndex(entries);
+  // Trends need comparable days, but the register credits each approved session immediately.
+  const periodTotals = new Map<string, { quantity: number; partialDays: number }>();
   const roster = animalRegister(entries).filter(a => a.species === species);
   const rows: {date: string; values: Record<string, number | null>; herd: number | null}[] = [];
   // Rebuild the roster only on days with a change. Current classifications
@@ -52,12 +54,20 @@ export function curveData(entries: LivestockEntry[], species: Species, start: st
       if (!expected.has(a.id)) continue;
       producers.add(a.id);
       values[a.id] = value;
+      const recorded = value ?? (species === 'cattle'
+        ? approvedValue(session.morning) ?? approvedValue(session.evening) : null);
+      if (recorded !== null) {
+        const stats = periodTotals.get(a.id) ?? { quantity: 0, partialDays: 0 };
+        stats.quantity = Math.round((stats.quantity + recorded) * 1000) / 1000;
+        if (value === null) stats.partialDays++;
+        periodTotals.set(a.id, stats);
+      }
       if (value === null) complete = false;
       else total += value;
     }
     rows.push({date, values, herd: expected.size && complete ? Math.round(total * 1000) / 1000 : null});
   }
-  return { rows, producers: roster.filter(a => producers.has(a.id)) };
+  return { rows, producers: roster.filter(a => producers.has(a.id)), periodTotals };
 }
 export function trend(values: (number | null)[]) {
   const complete = values.filter((v): v is number => v != null);

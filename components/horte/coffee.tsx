@@ -1,4 +1,7 @@
 'use client';
+import { analyticsWeek } from '@/lib/analytics';
+import { coffeeStockReport } from '@/lib/crop-stock';
+import { ReportingPeriod, type CustomPeriod } from './reporting-period';
 import { inputAttendanceIssue } from '@/lib/tea-inputs';
 import { InputPicker } from './input-picker';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -35,8 +38,8 @@ const initial = (kind: CoffeeEntry['kind'], day: string) => ({
   notes: '',
 });
 const kg = (v: number) => v.toLocaleString('en-US', { maximumFractionDigits: 3 });
-export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, initialRecordWeek }: PageProps) {
-  const today = todayKampala();
+export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, initialRecordWeek, weekStart }: PageProps) {
+  const today = actor.today || todayKampala();
   const entries = state.coffeeEntries || [];
   const canEdit = coffeeCanRecord(actor);
   const manager = actor.roles.includes('manager') && !actor.roles.includes('director');
@@ -56,23 +59,22 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
     }
   }, [recordId, state.coffeeEntries]);
   const [reason, setReason] = useState('');
-  const [range, setRange] = useState(actor.roles.includes('director') && initialRecordWeek && initialRecordWeek <= today
-    ? { from: initialRecordWeek, to: addDays(initialRecordWeek, 6) < today ? addDays(initialRecordWeek, 6) : today }
-    : { from: `${today.slice(0, 7)}-01`, to: today });
-  const [dates, setDates] = useState(range);
-  const validDates = !!dates.from && !!dates.to && dates.from <= dates.to && dates.to <= today;
-  const rangeChanged = dates.from !== range.from || dates.to !== range.to;
-  const showReport = validDates && !rangeChanged;
-  const report = useMemo(() => coffeeSummary(state, range.from, range.to), [state, range]);
+  const week = analyticsWeek(today, initialRecordWeek ?? weekStart);
+  const [custom, setCustom] = useState<CustomPeriod|null>(null);
+  const range = custom ?? week;
+  const report = useMemo(() => coffeeSummary(state, range.from, range.to), [state, range.from, range.to]);
+  const stock = useMemo(() => coffeeStockReport(state, range.from, range.to), [state, range.from, range.to]);
+  const showManual = stock.some(s=>s.manual>0);
+  const inPeriod = (entry: CoffeeEntry) => entry.date >= range.from && entry.date <= range.to;
   const inputTotals =
     report.inputTotals.map((t) => kg(t.quantity) + ' ' + t.unit).join(' · ') || 'No approved inputs';
   const approvedHarvests = entries.filter((e) => e.kind === 'harvest' && e.status === 'approved');
   const harvestById = new Map(approvedHarvests.map(row => [row.id, row]));
-  const pendingCount = entries.filter((e) => e.status === 'pending').length;
+  const pendingCount = entries.filter((e) => inPeriod(e) && e.status === 'pending').length;
   const all = entries
     .filter(
       (e) =>
-        (kind === 'all' || e.kind === kind) &&
+        inPeriod(e) && (kind === 'all' || e.kind === kind) &&
         (status === 'all' || e.status === status) &&
         [e.id, e.batchId, e.productBatch, e.date, e.item, e.block, e.reference,
           e.batchId && harvestById.get(e.batchId)?.reference, e.supplier, e.notes].join(' ')
@@ -162,7 +164,8 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
           </Button>
         )}
       </PageHeading>
-      {showReport && <div className="stat-grid">
+      <ReportingPeriod today={today} week={week} range={custom} setRange={setCustom}/>
+      <div className="stat-grid">
         <Stat
           label="Harvested this period"
           value={`${kg(report.harvestedKg)} kg`}
@@ -180,9 +183,9 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
           label="Awaiting approval"
           value={pendingCount}
           icon={<ShieldCheck size={18} />}
-          note="Across all dates"
+          note="Selected period"
         />
-      </div>}
+      </div>
       <Panel>
         <div className="stack">
           <div className="section-heading">
@@ -220,39 +223,10 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
       <Panel>
         <div className="stack">
           <div className="section-heading">
-            <h2>Period totals</h2>
-            <span className="muted">{showReport ? `Approved activity · ${prettyDate(range.from)} – ${prettyDate(range.to)}` : 'Choose the reporting period'}</span>
-          </div>
-          <div className="form-grid">
-            <Field label="From">
-              <Input
-                type="date"
-                max={today}
-                value={dates.from}
-                onChange={(e) => setDates((d) => ({ ...d, from: e.target.value }))}
-              />
-            </Field>
-            <Field label="To">
-              <Input
-                type="date"
-                min={dates.from || undefined}
-                max={today}
-                value={dates.to}
-                onChange={(e) => setDates((d) => ({ ...d, to: e.target.value }))}
-              />
-            </Field>
-          </div>
-          <div className="heading-actions">
-            <Button
-              variant="secondary"
-              disabled={!validDates}
-              onClick={() => setRange(dates)}
-            >
-              Generate report
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={!showReport}
+            <div><h2>Coffee stock reconciliation</h2>
+              <p className="muted">{prettyDate(range.from)} – {prettyDate(range.to)}</p>
+            </div>
+            <Button variant="secondary"
               onClick={() =>
                 exportCSV(`horte-coffee-${range.from}-to-${range.to}.csv`, [
                   ['Date', 'Activity', 'Block', 'Product', 'Quantity', 'Unit', 'Reference', 'Status',
@@ -270,36 +244,32 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
                       wet, wet ? Math.round(1000 * e.quantity / wet) / 10 : '',
                     ];
                   }),
+                  [],
+                  ['Coffee stock', range.from, range.to],
+                  ['Product', 'Unit', 'Opening', 'Harvest', 'Earlier register', 'Sent to drying', 'Dried output', 'Sold', 'Restored', 'Closing', 'Reserved', 'Available'],
+                  ...stock.map(s=>[s.product,s.unit,s.opening,s.harvest,s.manual,s.processed,s.dried,s.sold,s.restored,s.closing,s.reserved,s.available]),
                 ])
               }
             >
               <Download size={16} /> Export CSV
             </Button>
           </div>
-          {!validDates ? <Help tone="warning">Choose a valid date range ending today or earlier.</Help>
-            : rangeChanged ? <Help>Choose Generate report to apply the dates before exporting.</Help>
-            : <div className="form-grid">
-            <div>
-              <strong>Harvest</strong>
-              <p>{kg(report.harvestedKg)} kg</p>
-            </div>
-            <div>
-              <strong>Dried</strong>
-              <p>{kg(report.driedKg)} kg</p>
-            </div>
-            <div>
-              <strong>Input quantities</strong>
-              <p>{inputTotals}</p>
-            </div>
-            <div>
-              <strong>Approved records</strong>
-              <p>{report.rows.length}</p>
-            </div>
-          </div>}
-          <Help>
-            The harvest and drying totals represent activities dated within the chosen period. The wet-to-dry
-            recovery is shown per linked batch rather than dividing unrelated period totals.
-          </Help>
+          {stock.length ? <div className="table-wrap"><table className="data-table coffee-stock" aria-label="Coffee stock reconciliation">
+            <thead><tr><th>Product</th><th>Opening</th><th>Harvest</th>
+              {showManual && <th>Earlier register</th>}
+              <th>Sent to drying</th><th>Dried output</th><th>Sold</th>{stock.some(r=>r.restored>0) && <th>Restored</th>}<th>Closing</th><th>Reserved</th><th>Available</th>
+            </tr></thead>
+            <tbody>{stock.map(s=><tr key={JSON.stringify([s.product,s.unit])}>
+              <td><strong>{s.product} ({s.unit})</strong></td>
+              <td data-label="Opening">{kg(s.opening)}</td><td data-label="Harvest">{kg(s.harvest)}</td>
+              {showManual && <td data-label="Earlier register">{kg(s.manual)}</td>}
+              <td data-label="Sent to drying">{kg(s.processed)}</td><td data-label="Dried output">{kg(s.dried)}</td>
+              <td data-label="Sold">{kg(s.sold)}</td>{stock.some(r=>r.restored>0) && <td data-label="Restored">{kg(s.restored)}</td>}<td data-label="Closing"><strong>{kg(s.closing)}</strong></td>
+              <td data-label="Reserved">{kg(s.reserved)}</td><td data-label="Available"><strong>{kg(s.available)}</strong></td>
+            </tr>)}</tbody>
+          </table></div> : <p className="muted">No coffee stock through {prettyDate(range.to)}.</p>}
+          <Help>Opening stock includes earlier balances. Pending sales reserve the quantity requested. Pending or returned drying records reserve the full fresh batch until approval or cancellation. Approval removes the fresh weight and adds only the dried output.</Help>
+          {stock.some(s=>s.available<0) && <Help tone="warning">A shortage needs review. Check earlier sales and drying records before selling this coffee.</Help>}
         </div>
       </Panel>
       <Panel>
@@ -339,7 +309,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
           {!all.length ? (
             <Empty
               title="No coffee records"
-              description="Use the activity buttons to record your first fertilizer application or harvest."
+              description="Check the reporting period and filters, or record a new coffee activity."
             />
           ) : (
             <div className="stack">
@@ -384,7 +354,7 @@ export function CoffeePage({ state, actor, dispatch, busy, notify, recordId, ini
                       <div className="muted">
                         {e.kind === 'drying' ? `Harvest batch: ${e.batchId} · ` : ''}
                         {kg(e.quantity)} {e.unit}
-                        {paired?.drying
+                        {paired?.drying && paired.drying.date <= range.to
                           ? ` · Dried ${kg(paired.dryKg)} kg (${((paired.dryKg / paired.wetKg) * 100).toFixed(1)}% recovery)`
                           : ''}
                       </div>

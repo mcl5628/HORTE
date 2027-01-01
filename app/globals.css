@@ -200,7 +200,7 @@ small { font-size:13px; }
 .mode-banner.offline { background:#fff1e8; color:#9a4b2a; }
 .panel { background:rgba(255,255,255,.9); border:1px solid #e1e9df; border-radius:16px; box-shadow:0 12px 32px #2842310b; overflow:hidden; backdrop-filter:blur(10px); }
 .panel-pad { padding:23px; }
-.egg-balance {
+.egg-balance, .manager-cash, .sale-stock {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
   gap: 12px 18px;
@@ -211,8 +211,42 @@ small { font-size:13px; }
   background: #f1f7f4;
   font-size: 14px;
 }
-.egg-balance span, .egg-balance p { display: block; color: #45635b; font-size: 13px; }
-.egg-balance p { grid-column: 1 / -1; border-top: 1px solid #dbe6df; padding-top: 10px; }
+:is(.egg-balance, .manager-cash, .sale-stock) :is(span, p) { display: block; color: #45635b; font-size: 13px; }
+:is(.egg-balance, .manager-cash) p { grid-column: 1 / -1; border-top: 1px solid #dbe6df; padding-top: 10px; }
+:is(.manager-cash, .sale-stock) > div > strong { display:block; margin-top:4px; font-size:18px; font-variant-numeric:tabular-nums; }
+.stack.livestock-overview { gap:12px; }
+.data-table.coffee-stock :is(th,td) { padding:13px 10px; white-space:normal; font-variant-numeric:tabular-nums; }
+.data-table.coffee-stock :is(th,td):not(:first-child) { text-align:right; }
+@media screen and (max-width:900px) {
+  .data-table.coffee-stock, .coffee-stock tbody { display:block; min-width:0; }
+  .coffee-stock thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .coffee-stock tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; padding:14px 6px; border-top:1px solid #dce7df; }
+  .data-table.coffee-stock tr > td, .data-table.coffee-stock tr > td:not(:first-child) {
+    text-align:left; padding:0; border:0; overflow-wrap:anywhere;
+  }
+  .coffee-stock td:first-child { grid-column:1/-1; }
+  .coffee-stock [data-label]::before { content:attr(data-label); display:block; color:#567062; font-size:12px; }
+}
+.enterprise-share { display:flex; align-items:center; gap:12px; font-variant-numeric:tabular-nums; }
+.enterprise-share progress { width:clamp(54px,18vw,245px); height:10px; accent-color:#11654e; }
+@media (max-width:1120px) {
+  .tabs.production-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .production-tabs .tab { white-space:normal; padding:10px 4px; min-height:44px; height:100%; }
+}
+@media (max-width:520px) {
+  .tabs.production-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .livestock-overview .panel-header { flex-wrap:wrap; }
+}
+.disclosure-panel > summary { padding:16px 20px; cursor:pointer; list-style:none; }
+.disclosure-panel > summary::-webkit-details-marker { display:none; }
+.disclosure-panel > summary:hover { background:#f4f9f6; }
+.disclosure-panel > summary:focus-visible { outline:2px solid #14735e; outline-offset:-3px; border-radius:inherit; }
+.disclosure-panel > summary h2 { display:flex; align-items:center; gap:10px; margin:0; font-size:15px; }
+.disclosure-panel > summary h2 > span:first-child { flex:1; }
+.disclosure-panel > summary svg { flex:none; color:#155547; }
+.disclosure-panel[open] > summary { border-bottom:1px solid var(--line); }
+.disclosure-panel[open] > summary svg { transform:rotate(180deg); }
+.disclosure-panel > .toolbar .search-field { width:min(100%,400px); min-width:0; }
 .store-switch {
   display: inline-flex;
   max-width: 100%;
@@ -2137,6 +2171,56 @@ body { color:var(--ink); font-size:15px; line-height:1.5; background:var(--canva
   background:white; border:1px solid var(--line); border-radius:12px; box-shadow:var(--card-shadow);
 }
 .analytics-filter { padding:18px 22px; }
+.analytics-livestock-trends { margin-bottom:18px; }
+.analytics-livestock-trends > div { min-width:0; }
+.analytics-livestock-trends h3 { margin:0 0 8px; font-size:13px; color:#345841; }
+.analytics-production-plot { height:176px; min-width:0; }
+.analytics-milk-warning {
+  margin:12px 0; padding:11px 14px; color:#744319; background:#fff7eb;
+  border-left:3px solid #c37d52; border-radius:5px; line-height:1.55; font-size:13px;
+}
+.analytics-table[aria-label="Milk and eggs by day"] tfoot th { background:#eff6f0; color:#164e3f; }
+.analytics-table.livestock-inventory td { white-space:normal; vertical-align:top; }
+.livestock-inventory small { display:block; margin-top:3px; color:#567062; font-size:11px; font-weight:400; }
+@media screen and (max-width:760px) {
+  .analytics-table.livestock-breakdown { display:block; min-width:0; }
+  .livestock-breakdown thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .livestock-breakdown tbody,.livestock-breakdown tfoot { display:block; }
+  .livestock-breakdown tr {
+    display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:9px;
+    padding:13px 6px; border-top:1px solid #dce7df;
+  }
+  .livestock-inventory tr { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .livestock-breakdown tfoot { background:#eff6f0; }
+  .analytics-table.livestock-breakdown tr > :is(td,th) {
+    text-align:left; padding:0; border:0; white-space:normal;
+    font-size:13px; line-height:1.4; overflow-wrap:anywhere;
+  }
+  .livestock-breakdown tr > :first-child,.livestock-breakdown .livestock-wide { grid-column:1/-1; font-weight:650; }
+  .livestock-breakdown [data-label]::before {
+    content:attr(data-label); display:block; font-size:11px; color:#567062; font-weight:500;
+  }
+  .livestock-breakdown .livestock-wide::before { display:inline; margin-right:8px; }
+}
+@media screen and (min-width:1401px) {
+  .analytics-screen .analytics-pending-grid { grid-template-columns:repeat(7,minmax(0,1fr)); }
+}
+@media print {
+  .analytics-livestock-trends { display:none !important; }
+}
+.analytics-filter .analytics-filter-top { margin-bottom:0; flex-wrap:wrap; }
+.analytics-filter-top .analytics-period-label { gap:10px; color:var(--evergreen); flex-wrap:nowrap; }
+.analytics-period-label svg { flex:none; }
+.analytics-period-label small { display:block; margin-top:3px; }
+.analytics-filter-top .analytics-period-switch { gap:4px; padding:4px; background:#eff5f1; border-radius:13px; }
+.analytics-period-switch .analytics-preset:not(.active) { border-color:transparent; background:transparent; }
+.analytics-period-switch .analytics-preset:hover:not(.active) { background:#fff; }
+.analytics-filter .analytics-preset-row { border-top:1px solid #dce7df; margin-top:16px; padding-top:16px; }
+@media(max-width:760px) {
+  .analytics-filter-top .analytics-period-switch { width:100%; }
+  .analytics-period-switch .analytics-preset { flex:1 1 0; padding-inline:6px; }
+  .analytics-filter .analytics-custom .btn { flex:1 0 auto; }
+}
 .analytics-filter-top strong { color:#2a4935; font-size:14.5px; }
 .analytics-filter-top small,.analytics-filter-zone { color:#607365; font-size:12.5px; }
 .analytics-filter-zone { border-color:#d6e5d8; background:#f4f9f4; }

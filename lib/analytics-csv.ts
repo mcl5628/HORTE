@@ -1,8 +1,10 @@
 import type { AnalyticsResult } from './analytics';
+import { livestockCsvRows } from './livestock-report';
 
-export function summaryCsv(data: AnalyticsResult): (string | number)[][] {
+export function summaryCsv(data: AnalyticsResult, includeLivestockBalances = false): (string | number)[][] {
   const { workforce, tea, payroll, cashFlow, expenses, sales, foods, coffee, pending } = data;
   const { buyers, suppliers } = cashFlow;
+  const sessions = new Map(data.livestock.dailyProduction.map(day=>[day.date,day]));
   return [
     ['HORTE Estate Analytics', 'From', data.from, 'To', data.to],
     ['Metric', 'Value', 'Unit'],
@@ -32,6 +34,12 @@ export function summaryCsv(data: AnalyticsResult): (string | number)[][] {
     ['Coffee dried', coffee.driedKg, 'kg'],
     ['Coffee input applications', coffee.inputCount, 'applications'],
     ...coffee.inputTotals.map(row => ['Coffee inputs', row.quantity, row.unit]),
+    ['Hass harvested', data.hass.harvestedKg, 'kg'],
+    ['Hass rejected', data.hass.rejectedKg, 'kg'],
+    ['Hass paid directly to director', data.hass.paidToDirector, 'UGX'],
+    ['Hass payments awaiting confirmation at period end', data.hass.pendingPayments, 'UGX'],
+    ['Pending Hass records', pending.hass, 'records'],
+    ...data.hass.stock.flatMap(row=>Object.entries(row).filter(([k])=>k!=='grade').map(([k,v])=>['Hass '+row.grade+' '+k,v,'kg'])),
     ['Recorded sales', sales.recordedTotal, 'UGX'],
     ['Buyer collections in period', buyers.inPeriod, 'UGX'],
     ['Buyer balance through period end', buyers.dueAtEnd ?? 'Unverified', 'UGX'],
@@ -43,15 +51,20 @@ export function summaryCsv(data: AnalyticsResult): (string | number)[][] {
     ['Missing leaf reports', pending.reports, 'records'],
     ['Pending factory receipts', pending.factoryReceipts, 'deliveries'],
     [],
+    ...livestockCsvRows(data.livestock, data.from, data.to, includeLivestockBalances),
+    [],
     ['Date', 'Dispatched field kg', 'Factory kg attributed to delivery date', 'Casual present worker-days',
       'Casual absent worker-days', 'Wages earned UGX', 'Wages paid UGX', 'Approved expenses UGX',
       'Food used kg', 'Coffee harvest kg', 'Coffee dry kg', 'Matched field kg', 'Pending field kg',
-      'Buyer collections UGX', 'Supplier payments UGX', 'Unconfirmed worker-days'],
+      'Buyer collections UGX', 'Supplier payments UGX', 'Unconfirmed worker-days',
+      'Morning milk L', 'Evening milk L', 'Partial milk records', 'Milk produced L', 'Eggs collected'],
     ...data.daily.map(d => [
       d.date, d.fieldKg, d.matchedFieldKg > 0 ? d.factoryKg : '', d.casualPresent, d.casualAbsent, d.wages,
       d.payments, d.expenseAmount, d.foodUsedKg, d.coffeeHarvestKg, d.coffeeDryKg, d.matchedFieldKg,
       Math.max(0, Math.round((d.fieldKg - d.matchedFieldKg) * 1000) / 1000),
       d.collections, d.supplierPayments, d.casualUnconfirmed,
+      sessions.get(d.date)?.morning ?? '', sessions.get(d.date)?.evening ?? '',
+      sessions.get(d.date)?.partialMilk ? 'Partial' : '', d.milk ?? '', d.eggs ?? '',
     ]),
   ];
 }

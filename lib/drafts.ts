@@ -3,7 +3,7 @@ import { addDays, prettyDate, weekDates, weekLabel } from './format';
 import { calculatePayroll, deliveryFieldKg, requisitionsForWeek, daysAfterPayroll } from './domain';
 import { FOOD_KIND_LABELS, FOOD_LABELS } from './food';
 import { feedTitle } from './feed';
-import { movements, products } from './livestock';
+import { movements, products, livestockFinanceTab } from './livestock';
 import { currentWorkWeek, workWeekOf } from './work-weeks';
 
 export type DraftKind = 'morning' | 'food' | 'coffee' | 'hass' | 'tea-input' | 'feed' | 'livestock' | 'expense' | 'requisition' | 'payroll' | 'leaf' | 'receipt';
@@ -15,7 +15,7 @@ export interface DraftTarget {
 export interface DraftItem {
   id: string; sourceId?: string; kind: DraftKind; weekStart: string; date?: string;
   title: string; detail: string; status: string; amount?: number; quantityKg?: number;
-  view: 'coffee' | 'hass' | 'tea-inputs' | 'inputs' | 'livestock' | 'expenses' | 'payroll' | 'register' | 'tea'; target: DraftTarget;
+  view: 'coffee' | 'hass' | 'tea-inputs' | 'inputs' | 'livestock' | 'production' | 'expenses' | 'payroll' | 'register' | 'tea'; target: DraftTarget;
 }
 export const DRAFT_KIND_LABELS: Record<DraftKind, string> = {
   morning: 'Plucker morning attendance', food: 'Food records', coffee: 'Coffee records', hass: 'Hass operations', 'tea-input': 'Crop inputs', feed: 'Poultry feed', expense: 'Expenses', requisition: 'Pay requisitions',
@@ -29,6 +29,23 @@ export function previousWeekDrafts(state: EstateState, actor: Actor, now = new D
   const oldDate = (date: string) => workWeekOf(date) < current;
   const add = (item: DraftItem) => { if (item.weekStart < current) drafts.push(item); };
 
+  for (const entry of state.hassTransactions ?? []) {
+    if (entry.status!=='pending' || !oldDate(entry.date)) continue;
+    const weekStart=workWeekOf(entry.date);
+    add({id:'hass-sales:'+entry.id,sourceId:entry.id,kind:'hass',weekStart,date:entry.date,
+      title:[entry.hassInvoice?'Hass sale':'Hass payment',entry.buyer].join(' · '),
+      detail:['Director',entry.reference].filter(Boolean).join(' · '),status:'Awaiting approval',amount:entry.amount,
+      view:'production',target:{weekStart,date:entry.date,recordId:entry.id}});
+  }
+  for (const entry of state.coffeeTransactions ?? []) {
+    if (entry.status !== 'pending' || !oldDate(entry.date)) continue;
+    const weekStart=workWeekOf(entry.date);
+    const label=entry.kind==='handover'?'Coffee handover':entry.coffeeInvoice?'Coffee sale':'Coffee payment';
+    add({id:'coffee-sales:'+entry.id,sourceId:entry.id,kind:'coffee',weekStart,date:entry.date,
+      title:[label,entry.buyer].filter(Boolean).join(' · '),
+      detail:[entry.managerName || 'Director',entry.reference,entry.note].filter(Boolean).join(' · '),
+      status:'Awaiting approval',amount:entry.amount,view:'production',target:{weekStart,date:entry.date,recordId:entry.id}});
+  }
   for (const entry of state.livestockEntries ?? []) {
     if (entry.status !== 'pending' || !oldDate(entry.date)) continue;
     const weekStart = workWeekOf(entry.date);
@@ -38,7 +55,7 @@ export function previousWeekDrafts(state: EstateState, actor: Actor, now = new D
       title: [movements[entry.kind], entry.product && products[entry.product], animal, entry.buyer].filter(Boolean).join(' · '),
       detail: [reviewer + ' review', entry.recordedName, entry.reference || entry.bookLine, entry.note].filter(Boolean).join(' · '),
       status: 'Awaiting approval', amount: entry.amount || entry.total || entry.refundTotal,
-      view: 'livestock', target: { weekStart, date: entry.date, recordId: entry.id } });
+      view: livestockFinanceTab(entry.kind) ? 'production' : 'livestock', target: { weekStart, date: entry.date, recordId: entry.id } });
   }
   for (const entry of state.feedEntries ?? []) {
     if (!['pending', 'returned'].includes(entry.status) || !oldDate(entry.date)) continue;

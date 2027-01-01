@@ -7,6 +7,17 @@ import {
 import { addDays, hasRole, mondayOf, prettyDate, weekDates } from './format';
 import type { Actor, EstateState } from './types';
 import { mobileWages, transferTotals } from './mobile-money';
+import { loadComparison } from './tea-deliveries';
+import { inWorkWeek } from './work-weeks';
+
+export function overviewDeliveries(state: EstateState, weekStart: string, dates: string[]) {
+  const loads = state.deliveries.filter(d => inWorkWeek(d.date, weekStart))
+    .map(delivery => ({ delivery, comparison: loadComparison(state, delivery) }));
+  const pending = loads.filter(row => row.comparison.pendingKg > 0);
+  const recent = loads.filter(row => dates.includes(row.delivery.date))
+    .sort((a,b) => b.delivery.date.localeCompare(a.delivery.date)).slice(0,4);
+  return { pending, recent };
+}
 
 export function overviewWages(state: EstateState, weekStart: string, cash: { owed: number; reserved: number }) {
   const week = getWeek(state, weekStart);

@@ -56,7 +56,11 @@ const labels: Record<string, string> = {
   'expense.save': 'Expense recorded or corrected',
   'expense.approve': 'Expense approved by manager',
   'expense.pay': 'Expense payment recorded',
+  'hass.price': 'Hass selling price set',
+  'coffee.price': 'Coffee selling price set',
+  'sale.review': 'Coffee sale or payment reviewed',
   'sale.save': 'Crop sale recorded',
+  'sale.void': 'Crop invoice voided',
   'sale.collect': 'Buyer payment recorded',
   'receipt.print': 'Customer copy requested',
   'production.save': 'Harvest recorded',
@@ -102,6 +106,12 @@ export function activityLabel(input: string | AuditEvent) {
       return 'Reserved wage cash return requested';
     }
   }
+  if (typeof input !== 'string' && action.startsWith('livestock.') && parseChange(input).context?.fund==='coffee')
+    return labels[action]?.replace('Livestock','Coffee') || 'Coffee handover updated';
+  if (typeof input !== 'string' && action==='sale.review' && parseChange(input).after?.crop==='hass') return 'Hass sale or payment reviewed by director';
+  if (typeof input !== 'string' && action==='sale.collect' && parseChange(input).after?.hassInvoice!==undefined) return 'Hass payment submitted to director';
+  if (typeof input !== 'string' && action==='sale.collect' && parseChange(input).after?.kind==='payment')
+    return 'Coffee payment submitted';
   return labels[action] || 'Estate record updated';
 }
 
@@ -239,8 +249,13 @@ export function auditBrief(event: AuditEvent, state: EstateState) {
     case 'expense.save': return `${textValue(row.description)} · ${money(Number(row.amount || 0))} · ${textValue(row.supplier)}`;
     case 'expense.pay': return `${textValue(row.supplier)} · ${money(value)} paid on ${textValue(context.date)}${reference ? ` · ${reference}` : ''}`;
     case 'receipt.print': return textValue(row.reference);
+    case 'sale.void': return textValue(row.reference) + ' · ' + textValue((row.voided as {reason?:string})?.reason);
+    case 'hass.price':
+    case 'coffee.price': return textValue(row.product) + ' · ' + money(Number(row.price)) + ' per ' + textValue(row.unit);
+    case 'sale.review': return [row.buyer, context.decision, money(Number(context.amount || 0)), context.reference, context.reason].filter(Boolean).join(' · ');
     case 'sale.save': return `${textValue(row.buyer)} · ${textValue(row.product)} · ${money(Number(row.total || 0))}`;
-    case 'sale.collect': return `${textValue(row.buyer)} · ${money(value)} received on ${textValue(context.date)}${reference ? ` · ${reference}` : ''}`;
+    case 'sale.collect': if (row.kind === 'payment') return textValue(row.buyer) + ' · ' + money(Number(row.amount)) + (row.hassInvoice!==undefined?' awaiting director confirmation':' awaiting manager confirmation');
+      return `${textValue(row.buyer)} · ${money(value)} received on ${textValue(context.date)}${reference ? ` · ${reference}` : ''}`;
     case 'production.save': return `${CROP_LABELS[row.crop as Crop] || 'Crop'} · ${number(Number(row.quantity || 0), 3)} ${textValue(row.unit)} · ${textValue(row.block)}`;
     case 'member.save': return `${textValue(row.name)} · ${Array.isArray(row.roles) ? row.roles.map(role => roleLabel[role as Role] || role).join(', ') : ''} · ${row.active ? 'active' : 'inactive'}`;
     default: return 'Estate record saved. Open details to review the recorded change.';

@@ -1,5 +1,8 @@
 'use client';
 import { inputAttendanceIssue } from '@/lib/tea-inputs';
+import { analyticsWeek } from '@/lib/analytics';
+import { hassStockReport } from '@/lib/crop-stock';
+import { ReportingPeriod, type CustomPeriod } from './reporting-period';
 import { InputPicker } from './input-picker';
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -12,7 +15,6 @@ import {
   Pencil,
   CheckCircle2,
   ArrowUpRight,
-  CalendarDays,
 } from 'lucide-react';
 import type { HassEntry, PageProps } from '@/lib/types';
 import { HASS_GRADES, HASS_INPUT_UNITS, hassCanApprove, hassCanRecord, hassSummary } from '@/lib/hass';
@@ -81,8 +83,8 @@ function entryForm(entry: HassEntry): HassForm {
   };
 }
 
-export function HassPage({ state, actor, dispatch, busy, notify, recordId, initialRecordWeek }: PageProps) {
-  const today = todayKampala();
+export function HassPage({ state, actor, dispatch, busy, notify, recordId, initialRecordWeek, weekStart }: PageProps) {
+  const today = actor.today || todayKampala();
   const entries = state.hassEntries || [];
   const canEdit = hassCanRecord(actor);
   const manager = actor.roles.includes('manager') && !actor.roles.includes('director');
@@ -95,13 +97,12 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
   const [review, setReview] = useState<HassEntry | null>(null);
   const [reason, setReason] = useState('');
   const openedRecord = useRef<string | null>(null);
-  const [range, setRange] = useState(actor.roles.includes('director') && initialRecordWeek && initialRecordWeek <= today
-    ? { from: initialRecordWeek, to: addDays(initialRecordWeek, 6) < today ? addDays(initialRecordWeek, 6) : today }
-    : { from: `${today.slice(0, 7)}-01`, to: today });
-  const [draftRange, setDraftRange] = useState(range);
-  const validRange = !!draftRange.from && !!draftRange.to && draftRange.from <= draftRange.to && draftRange.to <= today;
-  const showReport = validRange && draftRange.from === range.from && draftRange.to === range.to;
-  const report = useMemo(() => hassSummary(state, range.from, range.to), [state, range]);
+  const week=analyticsWeek(today,initialRecordWeek ?? weekStart);
+  const [custom,setCustom]=useState<CustomPeriod|null>(null);
+  const range=custom ?? week;
+  const report=useMemo(()=>hassSummary(state,range.from,range.to),[state,range.from,range.to]);
+  const stock=useMemo(()=>hassStockReport(state,range.from,range.to),[state,range.from,range.to]);
+  const periodEntries=entries.filter(e=>e.date>=range.from && e.date<=range.to);
 
   useEffect(() => {
     if (!recordId || openedRecord.current === recordId) return;
@@ -113,7 +114,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
   }, [recordId, entries]);
 
   const query = search.trim().replace(/\s+/g, ' ').toLowerCase();
-  const all = entries
+  const all = periodEntries
     .filter(
       (e) =>
         (filterKind === 'all' || e.kind === filterKind) && (filterStatus === 'all' || e.status === filterStatus),
@@ -124,7 +125,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
         .join(' ').replace(/\s+/g, ' ').toLowerCase().includes(query),
     )
     .sort((a, b) => b.date.localeCompare(a.date) || b.recordedAt.localeCompare(a.recordedAt));
-  const awaiting = entries.filter((e) => e.status === 'pending').length;
+  const awaiting = periodEntries.filter((e) => e.status === 'pending').length;
 
   function open(kind: HassEntry['kind'], entry?: HassEntry) {
     setForm(entry ? entryForm(entry) : newForm(kind, today));
@@ -170,7 +171,6 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
     setReview(entry);
   }
   function exportReport() {
-    if (!showReport) return;
     exportCSV(`horte-hass-${range.from}-to-${range.to}.csv`, [
       [
         'Date',
@@ -218,6 +218,9 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
           e.approvedByName || '',
           e.notes || '',
         ]),
+        [], ['Stock by grade (kg)',range.from,range.to],['Rejected kg',report.rejectedKg],
+        ['Grade','Opening','Harvest','Legacy','Sold','Restored','Closing','Reserved','Available'],
+        ...stock.map(r=>[r.grade,r.opening,r.harvest,r.legacy,r.sold,r.restored,r.closing,r.reserved,r.available]),
     ]);
   }
   const todayIssue = canEdit ? inputAttendanceIssue(state, 'hass', today) : '';
@@ -242,7 +245,8 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
         )}
       </PageHeading>
 
-      {showReport && <div className="stat-grid">
+      <ReportingPeriod today={today} week={week} range={custom} setRange={setCustom}/>
+      <div className="stat-grid">
         <Stat
           label="Approved harvest"
           value={
@@ -268,10 +272,25 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
         <Stat
           label="Awaiting approval"
           value={awaiting}
-          note="All dates · pending activities"
+          note="Pending activities this period"
           icon={<ShieldCheck size={18} />}
         />
-      </div>}
+      </div>
+      <Panel>
+        <div className="panel-header"><div><h2>Hass stock by grade · kg</h2>
+          <p>{qty(report.harvestedKg)} kg harvested · {qty(report.rejectedKg)} kg rejected · {qty(report.harvestedKg-report.rejectedKg)} kg saleable harvest</p></div></div>
+        {stock.length>0 && <div className="table-wrap"><table className="data-table" aria-label="Hass stock by grade">
+          <thead><tr><th>Grade</th><th>Opening</th><th>Harvest</th>{stock.some(r=>r.legacy>0) && <th>Earlier register</th>}
+            <th>Sold</th>{stock.some(r=>r.restored>0) && <th>Restored</th>}<th>Closing</th><th>Reserved</th><th>Available</th></tr></thead>
+          <tbody>{stock.map(r=><tr key={r.grade}>
+            <td data-label="Grade">{r.grade}</td><td data-label="Opening">{qty(r.opening)}</td>
+            <td data-label="Harvest">{qty(r.harvest)}</td>{stock.some(s=>s.legacy>0) && <td data-label="Earlier register">{qty(r.legacy)}</td>}
+            <td data-label="Sold">{qty(r.sold)}</td>{stock.some(s=>s.restored>0) && <td data-label="Restored">{qty(r.restored)}</td>}
+            <td data-label="Closing">{qty(r.closing)}</td><td data-label="Reserved">{qty(r.reserved)}</td>
+            <td data-label="Available"><strong>{qty(r.available)}</strong></td>
+          </tr>)}</tbody></table></div>}
+        <Help>Rejected fruit is excluded from stock. Pending sales reserve kilograms until the director reviews them. Crates and fruit counts describe the same harvest.</Help>
+      </Panel>
 
       <Panel>
         <div className="stack">
@@ -299,43 +318,9 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
         <div className="stack">
           <div className="section-heading">
             <h2>Hass activity report</h2>
-            <span className="muted">{showReport ? `Approved activity · ${prettyDate(range.from)} – ${prettyDate(range.to)}` : 'Choose the reporting period'}</span>
+            <Button type="button" variant="secondary" onClick={exportReport}><Download size={16}/> Export approved CSV</Button>
           </div>
-          <div className="form-grid">
-            <Field label="From">
-              <Input
-                type="date"
-                value={draftRange.from}
-                max={today}
-                onChange={(e) => setDraftRange((p) => ({ ...p, from: e.target.value }))}
-              />
-            </Field>
-            <Field label="To">
-              <Input
-                type="date"
-                value={draftRange.to}
-                min={draftRange.from || undefined}
-                max={today}
-                onChange={(e) => setDraftRange((p) => ({ ...p, to: e.target.value }))}
-              />
-            </Field>
-          </div>
-          <div className="heading-actions" style={{ flexWrap: 'wrap' }}>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={!validRange}
-              onClick={() => setRange({ ...draftRange })}
-            >
-              <CalendarDays size={16} /> Generate report
-            </Button>
-            <Button type="button" variant="secondary" disabled={!showReport} onClick={exportReport}>
-              <Download size={16} /> Export approved CSV
-            </Button>
-          </div>
-          {!validRange ? <Help tone="warning">Choose a valid date range ending today or earlier.</Help>
-            : !showReport ? <Help>Choose Generate report to apply the dates before exporting.</Help>
-            : <div className="hass-summary-strip">
+          <div className="hass-summary-strip">
             <div>
               <span>Harvested weight</span>
               <strong>{qty(report.harvestedKg)} kg</strong>
@@ -352,8 +337,8 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
               <span>Source entries</span>
               <strong>{report.rows.length} approved</strong>
             </div>
-          </div>}
-          {showReport && report.blocks.length > 0 && (
+          </div>
+          {report.blocks.length > 0 && (
             <div className="hass-block-report">
               <h3>Harvest by block</h3>
               <div className="table-wrap">
@@ -430,8 +415,8 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
               title="No Hass entries found"
               description={
                 entries.length
-                  ? 'Change the activity filters or search term.'
-                  : 'Use Add farm input or Add harvest to begin real Hass avocado records.'
+                  ? 'Check the reporting period, activity filters or search term.'
+                  : 'Use Record harvest or record a farm input to begin.'
               }
             />
           ) : (
@@ -627,6 +612,7 @@ export function HassPage({ state, actor, dispatch, busy, notify, recordId, initi
                       </option>
                     ))}
                   </Select>
+                  {form.grade==='Rejected' && <small>These kilograms count toward the harvest and cannot be sold.</small>}
                 </Field>
                 <Field label="Variety">
                   <Input maxLength={80} value={form.variety} onChange={(e) => update('variety', e.target.value)} />

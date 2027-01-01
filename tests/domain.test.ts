@@ -515,20 +515,16 @@ test('supplier payment history and CSV preserve late entries, separate instalmen
   assert.match(paymentHistoryNote(invoice, old), /incomplete/);
 });
 
-const cherry = { date: START, crop: 'coffee', block: 'C1', grade: 'Cherry', quantity: 20, unit: 'kg' };
-function harvested(state = base()) {
-  return act(state, 'production.save', cherry);
-}
-
-const cherryInvoice = { date: START, crop: 'coffee', buyer: 'Alpha Coffee', product: 'Cherry', quantity: 10, unit: 'kg', price: 4000, reference: 'C-10' };
+// Tea settlements retain clerk edits. Coffee and Hass use independent payment review.
+const teaInvoice = { date: START, crop: 'tea', buyer: 'Alpha Tea', product: 'Green leaf', quantity: 10, unit: 'kg', price: 4000, reference: 'C-10' };
 test('new numbering ignores archived sales and spans both livestock and crops without accepting client numbers', () => {
-  let s = act(act(base(),'production.save',{...cherry,quantity:40}),'sale.save',cherryInvoice);
+  let s = act(base(),'sale.save',teaInvoice);
   delete s.sales[0].receiptSerial;
   const old = salesDocument(s,s.sales[0]).reference;
-  s = act(s,'sale.save',{...cherryInvoice,id:s.sales[0].id,receiptSerial:88});
+  s = act(s,'sale.save',{...teaInvoice,id:s.sales[0].id,receiptSerial:88});
   assert.equal(s.sales[0].receiptSerial,undefined);
   assert.equal(salesDocument(s,s.sales[0]).reference,old);
-  s = act(s,'sale.save',{...cherryInvoice,reference:undefined,receiptSerial:997});
+  s = act(s,'sale.save',{...teaInvoice,reference:undefined,receiptSerial:997});
   assert.equal(s.sales[1].receiptSerial,1);
   assert.equal(s.sales[1].reference,'Book 1 / 00001');
   assert.equal(receiptBook(s,'archive').length,1);
@@ -538,28 +534,28 @@ test('new numbering ignores archived sales and spans both livestock and crops wi
   s = act(s,'livestock.price',{product:'milk',effectiveFrom:START,unitPrice:1000},manager);
   s = act(s,'livestock.record',{kind:'sale',product:'milk',quantity:1,date:START,buyer:'Shop',buyerPhone:'0700000001',buyerAddress:'Town'});
   assert.equal(s.livestockEntries!.at(-1)?.receiptSerial,2);
-  s = act(s,'sale.save',{...cherryInvoice,reference:'C-11'});
+  s = act(s,'sale.save',{...teaInvoice,reference:'C-11'});
   assert.equal(s.sales[2].receiptSerial,3);
   assert.deepEqual(receiptBook(s,'numbered').map(p=>p.receiptSerial),[3,2,1]);
 });
 test('crop sales require positive values and a unique buyer invoice even on edits', () => {
-  const s = act(harvested(), 'sale.save', cherryInvoice);
-  for (const changes of [{}, {buyer:' ALPHA   coffee ',reference:'c 10',price:4200,date:SATURDAY}])
-    assert.throws(() => act(s,'sale.save',{...cherryInvoice,...changes}), /already exists/);
+  const s = act(base(), 'sale.save', teaInvoice);
+  for (const changes of [{}, {buyer:' ALPHA   tea ',reference:'c 10',price:4200,date:SATURDAY}])
+    assert.throws(() => act(s,'sale.save',{...teaInvoice,...changes}), /already exists/);
   for (const changes of [{price:0},{price:0.001},{reference:''},{reference:'--'}])
-    assert.throws(() => act(harvested(),'sale.save',{...cherryInvoice,...changes}), /UGX 1|reference/);
-  const repeated = act(s,'sale.save',{...cherryInvoice,reference:'C-11'});
-  assert.throws(() => act(repeated,'sale.save',{...cherryInvoice,id:repeated.sales[1].id}), /already exists/);
-  assert.equal(act(s,'sale.save',{...cherryInvoice,buyer:'Other buyer'}).sales.length, 2);
+    assert.throws(() => act(base(),'sale.save',{...teaInvoice,...changes}), /UGX 1|reference/);
+  const repeated = act(s,'sale.save',{...teaInvoice,reference:'C-11'});
+  assert.throws(() => act(repeated,'sale.save',{...teaInvoice,id:repeated.sales[1].id}), /already exists/);
+  assert.equal(act(s,'sale.save',{...teaInvoice,buyer:'Other buyer'}).sales.length, 2);
 });
 
 test('sale numbers survive date corrections and buyer collections reject repeated references', () => {
-  let s = act(harvested(), 'sale.save', cherryInvoice);
+  let s = act(base(), 'sale.save', teaInvoice);
   const id = s.sales[0].id;
   const ref = salesDocument(s,s.sales[0]).reference;
   delete s.sales[0].originalDate; // an invoice created before originalDate was stored
   for (const date of ['2026-12-08',SATURDAY]) {
-    s = act(s,'sale.save',{...cherryInvoice,id,date,originalDate:'2000-01-01'});
+    s = act(s,'sale.save',{...teaInvoice,id,date,originalDate:'2000-01-01'});
     assert.equal(salesDocument(s,s.sales[0]).reference,ref);
   }
   const pay = {id,amount:20000,reference:'MOMO-01'};
@@ -574,28 +570,21 @@ test('sale numbers survive date corrections and buyer collections reject repeate
   assert.equal(receipt.balance,0);
 });
 
-test('production and sales protect quantities by date, unit and grade on new entries and corrections', () => {
-  const farm = harvested();
-  for (const changes of [{block:''},{quantity:0},{unit:'kilos'},{block:' c1 ',grade:' CHERRY '},{crop:'tea'}])
-    assert.throws(()=>act(farm,'production.save',{...cherry,...changes}),/block|quantity|unit|plucking/i);
-  for (const changes of [{date:'2026-12-06'},{unit:'bags'},{product:'Other'},{quantity:20.001}])
-    assert.throws(()=>act(farm,'sale.save',{...cherryInvoice,...changes}),/Insufficient stock/);
-  const sold = act(farm,'sale.save',{...cherryInvoice,date:SATURDAY,quantity:18.125});
-  assert.equal(cropStock(sold,START)[0].available,1.875);
-  assert.throws(()=>act(sold,'sale.save',{...cherryInvoice,quantity:1.876,reference:'Second'}),/Insufficient stock/);
-  const edited = act(sold,'sale.save',{...cherryInvoice,id:sold.sales[0].id,quantity:20});
-  assert.equal(cropStock(edited,SATURDAY)[0].available,0);
-  for (const changes of [{date:SATURDAY},{quantity:19},{grade:'New grade'},{unit:'bags'}])
-    assert.throws(()=>act(edited,'production.save',{...cherry,id:farm.production[0].id,...changes}),/Insufficient stock/);
-  const hass = act(edited,'production.save',{...cherry,crop:'hass',grade:'Grade 1',unit:'crates',quantity:3});
-  const sale = {...cherryInvoice,crop:'hass',product:'Grade 1',unit:'crates',quantity:4,reference:'H-01'};
-  assert.throws(()=>act(hass,'sale.save',sale),/Insufficient stock/);
-  assert.equal(act(hass,'sale.save',{...sale,quantity:3}).sales.length,2);
+test('manual production cannot bypass approval, including edits to old records',()=>{
+  for(const crop of ['hass','coffee']) {
+    const state=base();
+    const harvest={date:START,crop,block:'C1',grade:'Grade A',quantity:20,unit:'kg',notes:''};
+    assert.throws(()=>act(state,'production.save',harvest),/manager approval/);
+    state.production.push({...harvest,crop:crop as 'hass'|'coffee',id:'legacy'});
+    assert.equal(cropStock(state,START)[0].available,20);
+    for (const changes of [{date:SATURDAY},{quantity:19},{grade:'New grade'},{unit:'bags'},{crop:'hass'}])
+      assert.throws(()=>act(state,'production.save',{...harvest,id:'legacy',...changes}),/read-only/);
+  }
 });
 
 test('sales use exact quantities and prices; collections do not create payroll funding', () => {
-  let state = act(harvested(), 'sale.save', { date: START, crop: 'coffee', buyer: 'Coffee Buyer', buyerPhone:'0700 000 002',
-    buyerAddress:'Market Road', product: 'Cherry', quantity: 12.5, unit: 'kg', price: 1_000, reference: 'Sale C-1' });
+  let state = act(base(), 'sale.save', { date: START, crop: 'tea', buyer: 'Tea Buyer', buyerPhone:'0700 000 002',
+    buyerAddress:'Market Road', product: 'Green leaf', quantity: 12.5, unit: 'kg', price: 1_000, reference: 'Sale C-1' });
   assert.equal(state.sales[0].total, 12_500); assert.equal(state.sales[0].received, 0);
   const saleId = state.sales[0].id;
   const invoice = salesDocument(state, state.sales[0]);
@@ -622,7 +611,7 @@ test('shared amount previews round decimal boundaries exactly like saved amounts
   assert.equal(calculateAmount(.005, 100), 1);
   assert.throws(() => calculateAmount(NaN, 100), /finite number/);
   assert.throws(() => calculateAmount(1.0001, 100), /decimal places/);
-  const sale = act(harvested(), 'sale.save', { date: START, crop: 'coffee', buyer: 'Coffee Buyer', product: 'Cherry', quantity: 1.005, unit: 'kg', price: 100, reference: 'Rounding example' });
+  const sale = act(base(), 'sale.save', { date: START, crop: 'tea', buyer: 'Tea Buyer', product: 'Green leaf', quantity: 1.005, unit: 'kg', price: 100, reference: 'Rounding example' });
   assert.equal(sale.sales[0].total, calculateAmount(1.005, 100));
 });
 
@@ -653,7 +642,7 @@ test('a linked tea sale uses its receipt once and preserves known billable kilog
 
 test('settlements retain their actual dates and cannot predate invoices or be future-dated', () => {
   let state = act(base(), 'expense.save', { date: START, crop: 'shared', category: 'fuel', asset: 'Tractor', supplier: 'Supplier', description: 'Fuel', amount: 10_000, reference: 'Expense E-1' });
-  state = act(harvested(state), 'sale.save', { date: START, crop: 'coffee', buyer: 'Buyer', product: 'Cherry', quantity: 10, unit: 'kg', price: 1_000, reference: 'Sale S-1' });
+  state = act(state, 'sale.save', { date: START, crop: 'tea', buyer: 'Buyer', product: 'Green leaf', quantity: 10, unit: 'kg', price: 1_000, reference: 'Sale S-1' });
   const expenseId = state.expenses[0].id, saleId = state.sales[0].id;
   state = act(state, 'expense.approve', {id: expenseId, expectedVersion:state.expenses[0].version}, manager);
   for (const [type, recordId] of [['expense.pay', expenseId], ['sale.collect', saleId]]) {

@@ -99,8 +99,8 @@ function validateCoffeeRecord(state: EstateState, entry: CoffeeEntry) {
   if (entry.kind === 'input') assertInputUseAllowed(state, cropMovement(entry, 'coffee'));
   const duplicate = rows.some(row =>
     other(row) && row.date === entry.date && normalized(row.block) === normalized(entry.block) &&
-    normalized(row.reference) === normalized(entry.reference) && row.quantity === entry.quantity &&
-    (entry.kind === 'harvest' || (
+    normalized(row.reference) === normalized(entry.reference) &&
+    (entry.kind === 'harvest' || (row.quantity === entry.quantity &&
       normalized(row.item) === normalized(entry.item) && row.unit === entry.unit &&
       normalized(row.inputCategory) === normalized(entry.inputCategory) &&
       normalized(row.productBatch) === normalized(entry.productBatch)

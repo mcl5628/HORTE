@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyAction, emptyState, availableRequisitionExpenses } from '../lib/domain';
-import { feedBalances, feedRegisterCsv, feedForecast, feedPerformance, feedingBatches } from '../lib/feed';
+import { feedBalances, feedRegisterCsv, feedForecast, feedPerformance, feedingBatches, rationCoverage } from '../lib/feed';
 import { previousWeekDrafts } from '../lib/drafts';
 import { attentionVisible, buildAttention } from '../lib/attention';
 import type { Actor, Role } from '../lib/types';
@@ -219,6 +219,38 @@ function stocked(lines: object[] = [bag, loose]) {
   farm.act(manager, 'feed.approve', farm.target());
   return farm;
 }
+
+test('ration coverage starts with active batches and keeps chicks separate from broilers', () => {
+  const { act, read } = store();
+  const chicks = { ...hens, id: 'chicks', quantity: 400,
+    profile: { ...hens.profile, stage: 'chick', count: 400, code: 'C1' } } as const;
+  read().livestockEntries!.push(
+    { ...hens, quantity: 300, profile: { ...hens.profile, count: 300 } },
+    chicks, { ...hens, kind: 'sale', id: 'sale', animalId: 'chicks', profile: undefined, quantity: 50, date },
+    { ...chicks, id: 'pending', profile: { ...chicks.profile, code: 'C2' }, status: 'pending' },
+  );
+  act(manager, 'feed.plan', { ...plan, grams: 100 });
+  act(manager, 'feed.plan', { ...plan, stage: 'broiler', product: 'Broiler finisher' });
+  const coverage = (day = date) => rationCoverage(feedingBatches(read(), day));
+  assert.deepEqual(coverage().filter(c => c.birds).map(c => [c.stage, c.birds, c.dailyKg, !!c.plan]),
+    [['layer', 300, 30, true], ['chick', 350, 0, false]]);
+  assert.equal(coverage().find(c => c.stage === 'broiler')?.birds, 0);
+  assert.equal(coverage().find(c => c.stage === 'chick')?.batches[0].label, 'C1');
+  assert.equal(coverage('2026-12-21').find(c => c.stage === 'chick')?.birds, 400);
+  assert.ok(buildAttention(read(), manager, now).some(item => item.id === 'feed-rations'));
+  act(manager, 'feed.plan', { ...plan, stage: 'chick', product: 'Chick mash', grams: 25,
+    sessions: ['morning', 'evening'], effectiveFrom: date });
+  const group = coverage().find(c => c.stage === 'chick')!;
+  assert.equal(group.dailyKg, 8.75);
+  assert.deepEqual(group.batches[0].sessions.map(s => s.expectedKg), [4.375, 4.375]);
+  assert.equal(coverage('2026-12-21').find(c => c.stage === 'chick')?.dailyKg, 0);
+  assert.equal(feedForecast(read(), date).reduce((sum, p) => sum + p.dailyKg, 0), 38.75);
+  assert.ok(!buildAttention(read(), manager, now).some(item => item.id === 'feed-rations'));
+  read().livestockEntries!.at(-1)!.status = 'approved';
+  const updated = coverage().find(c => c.stage === 'chick')!;
+  assert.equal(updated.batches.length, 2);
+  assert.equal(updated.dailyKg, 18.75);
+});
 
 test('three feeding sessions debit approved kilograms once per group and product without charges', () => {
   const { act, target, read, balances } = stocked();
