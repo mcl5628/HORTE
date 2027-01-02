@@ -77,6 +77,18 @@ HORTE now starts in the **real, password-protected estate**. It has no sample wo
 
 An old browser bookmark containing `?workspace=demo` is redirected to real sign-in. Browser-only sample storage from older releases is discarded during startup and is **never imported into SQLite**. Your legitimate saved workers, receipts, food, payroll, accounts and approvals remain unchanged.
 
+## Worker allocation
+
+Open **Worker allocation** to view today's register in Uganda time. Tea pluckers, Tea shamba, Coffee and Hass avocado follow the estate work calendar. Cattle and poultry can receive care every day, including Sundays and public holidays.
+
+1. Supervisors record activities and crew sizes in their books. The clerk opens **Allocate workers** for the sector, enters the supervisor and book page, and records the location, crew, target and any inputs for each activity. If no work is assigned, record the reason.
+2. Use **Add activity** for other jobs in the same sector. Choose **Separate crew** for simultaneous work. If 18 workers weed and 8 spray, the total is 26. If 10 of the weeders do another job later, select **Shared crew** and their original activity to keep the total at 26. The book identifies individual workers.
+3. Check headcounts against recruitment or the supervisor's expected numbers. The clerk can save a draft or submit for manager approval. Editing a pending submission replaces it, so submit the latest version before midnight. Amending an approved allocation requires a reason and fresh approval. The existing approval stays active during review.
+4. The manager opens **Awaiting approval** to approve or return a submission with feedback. After approval, the clerk can record same-day results under **Daily progress**. Use **Revise allocation** to document a changed split, the reason and book reference. Crop revisions require completed attendance. Permanent livestock crews use the supervisor's book.
+5. At midnight in Uganda, the day's entries lock. Drafts cannot be submitted later. The manager can still approve or decline a submitted allocation with its original date and wage rates. A late decision cannot reopen entry or progress. Use the date controls to inspect an earlier day. **History** retains prior records, including earlier weekly plans.
+
+The director can monitor allocations and compare approved work with attendance, wages, production and Store requirements. **Export day** downloads approved activities and results. Allocating workers does not recruit staff, mark attendance, post production, reserve supplies, pay wages or change requisitions.
+
 ## Weekly recruitment and corrections
 
 The clerk can register tea shamba, coffee and Hass workers from Sunday at 6 pm until Tuesday at 6 pm Uganda time. Before 8 am on an open day, a new worker can start that day. At or after 8 am, their first day moves to the next open day that week. If none remains, recruitment closes for that week. For a Wednesday opening after two holidays, register the workers in advance by Tuesday before 6 pm. Pluckers follow the daily leaf report and work calendar.

@@ -2915,3 +2915,272 @@ body { color:var(--ink); font-size:15px; line-height:1.5; background:var(--canva
 .managed-owner {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;overflow-wrap:anywhere}
 .managed-access details p,.managed-access small,.managed-access p {color:#50665d;font-size:13px;line-height:1.55}
 .managed-access details summary {font-size:13px;font-weight:600;cursor:pointer;color:#145447}
+
+/* Weekly sector plans */
+.weekly-plans, .weekly-plans > *, .plan-cards > *, .plan-activities, .plan-summary, .plan-links {min-width:0;overflow-wrap:anywhere}
+.weekly-plans .tabs {display:flex;flex-wrap:wrap;gap:5px;max-width:100%}
+.weekly-plans .toolbar-group {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.weekly-plans .toolbar-group input[type=date] {width:155px}
+/* Weekly plan overview */
+.weekly-plans {container:planner / inline-size;gap:18px}
+.weekly-plans > :is(.page-heading,.tabs) {margin-bottom:0}
+.weekly-plans .plan-week > .section-heading {padding:15px 19px;margin:0;flex-wrap:wrap}
+.plan-date {display:flex;align-items:center;gap:13px}
+.plan-date > svg {width:22px;height:22px;color:var(--evergreen);flex:none}
+.plan-date strong {font-size:16px}
+.plan-date .muted {font-size:13px;margin:2px 0 0}
+.weekly-plans .plan-week .btn-ghost {padding-inline:5px}
+.plan-cards,.plan-totals {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.plan-totals {grid-template-columns:repeat(4,minmax(0,1fr))}
+.plan-metric,.plan-card {
+  min-width:0;overflow:hidden;border:1px solid #dae5e1;border-radius:15px;background:#fff;
+  box-shadow:0 3px 5px -3px #10382b0c,0 8px 22px -12px #204c4014;
+}
+.plan-metric {padding:17px 18px;display:flex;flex-direction:column;justify-content:space-between;gap:8px;font-variant-numeric:tabular-nums}
+.plan-metric h2 {color:#475f5e;font-size:13px;display:flex;gap:9px;align-items:center;line-height:1.3;font-weight:600;letter-spacing:0}
+.plan-metric svg {width:18px;height:18px;color:var(--evergreen);flex:none}
+.plan-metric strong {font-size:clamp(21px,2.45cqi,31px);font-weight:700;line-height:1.2;letter-spacing:-.035em}
+.plan-metric strong span {font-weight:500;font-size:.73em;color:#647676}
+.plan-metric strong small {font-size:.58em;font-weight:600;color:#526967;letter-spacing:0}
+.plan-metric strong .plan-check-rate {color:#8a520d;font-size:.75em}
+.plan-metric p,.plan-grid-title span {color:var(--quiet);font-size:12px;line-height:1.45}
+.plan-metric:first-child {
+  background:radial-gradient(circle at 103% -15%,#ffffff09 0 32%,transparent 32.5% 42%,#ffffff0a 42.5% 55%,transparent 55.5%),linear-gradient(118deg,#084437,#086251);
+  color:#fff;border-color:#084b3b
+}
+.plan-metric:first-child :is(h2,svg,strong span) {color:#d0f4e4}
+.plan-steps {display:flex;gap:5px}
+.plan-steps i {flex:1;background:#ffffff36;height:6px;border-radius:5px}
+.plan-steps .filled {background:#9de4bc}
+.plan-cards progress,.plan-metric progress {
+  display:block;width:100%;height:6px;appearance:none;border:none;overflow:hidden;
+  background:#e9efed;border-radius:9px;accent-color:#0b775b;
+}
+.plan-cards progress::-webkit-progress-bar,.plan-metric progress::-webkit-progress-bar {background:#e9efed}
+.plan-cards progress::-webkit-progress-value,.plan-metric progress::-webkit-progress-value {background:#0b775b;border-radius:9px}
+.plan-cards progress::-moz-progress-bar,.plan-metric progress::-moz-progress-bar {background:#0b775b;border-radius:9px}
+.plan-metric progress,.plan-steps {margin:6px 0}
+.plan-grid-title {display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;grid-column:1/-1;margin-top:7px}
+.plan-grid-title h2 {font-size:19px;line-height:1.3;letter-spacing:-.025em;color:var(--ink)}
+.plan-grid-title span {font-size:13px}
+.plan-card {
+  display:flex;flex-direction:column;--wash:#d6eddd;--art:#276247;--illustration:#b2d89c;
+  transition:box-shadow .2s ease,border-color .2s ease
+}
+.plan-card:focus-within,.plan-card:hover {border-color:#b6ccc5;box-shadow:0 8px 22px -8px #194c3c23}
+.plan-card[data-sector=tea_casuals] {--wash:#e3ecd0;--art:#4b6936;--illustration:#c5db9e}
+.plan-card[data-sector=coffee] {--wash:#f4e3d4;--art:#73432d;--illustration:#f6d5ab}
+.plan-card[data-sector=hass] {--wash:#e5eac9;--art:#546831;--illustration:#adcd74}
+.plan-card[data-sector=cattle] {--wash:#dae9ef;--art:#3a5866;--illustration:#fffdf5}
+.plan-card[data-sector=poultry] {--wash:#f8e8cb;--art:#84522b;--illustration:#fff7e5}
+.plan-card-head {
+  position:relative;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:7px;
+  padding:16px 36% 16px 18px;min-height:94px;
+  background:linear-gradient(110deg,color-mix(in srgb,var(--wash) 52%,white),var(--wash))
+}
+.plan-art {
+  position:absolute;right:0;bottom:0;width:55%;max-width:225px;color:var(--art);
+  mask-image:linear-gradient(90deg,transparent,#000 40%);pointer-events:none
+}
+.plan-card-head h3 {position:relative;color:#192f2c;font-size:20px;font-weight:680;line-height:1.23;letter-spacing:-.026em}
+.plan-status {
+  position:relative;display:inline-flex;align-items:center;gap:6px;border:1px solid #fff9;background:#ffffffd9;
+  padding:3px 9px;border-radius:15px;font-size:11.5px;font-weight:650;line-height:1.3;color:#586769
+}
+.plan-status::before {content:"";width:6px;height:6px;background:currentColor;border-radius:50%;flex:none}
+.plan-status[data-tone=approved] {color:#096348}
+.plan-status[data-tone=pending] {color:#945506}
+.plan-status[data-tone=draft] {color:#275f87}
+.plan-status[data-tone=returned] {color:#a54230}
+.plan-card-body {display:grid;align-content:space-between;gap:10px;padding:15px 18px 17px;flex:1}
+.plan-person,.plan-completion > div,.plan-card-actions,.plan-card-actions button {display:flex;align-items:center}
+.plan-person {font-size:14px;line-height:1.35;gap:7px;color:#293f40;font-weight:550}
+.plan-person svg {width:16px;height:16px;flex:none;color:#59716e}
+.plan-completion,.plan-context {font-size:13px;color:var(--quiet);line-height:1.45}
+.plan-completion > div {justify-content:space-between;gap:8px;margin-bottom:6px}
+.plan-completion strong {color:#0b674f;font-variant-numeric:tabular-nums}
+.plan-card-actions {padding:9px 15px 9px 13px;gap:4px 10px;flex-wrap:wrap;border-top:1px solid #e7efeb}
+.plan-card-actions button {
+  gap:5px;min-height:36px;font-size:13px;line-height:1.3;white-space:nowrap;
+  border-radius:8px;border:0;background:transparent;color:#475f5e;font-weight:600;padding:5px 2px;cursor:pointer
+}
+.plan-card-actions .plan-action {padding:7px 11px;background:#e9f4ee;color:var(--evergreen)}
+.plan-card-actions button:hover {background:#eff6f3;color:var(--deep-green)}
+.plan-card-actions .plan-action:hover {background:#d5ebe1}
+.plan-card-actions button:focus-visible {outline:3px solid #66ae9e;outline-offset:1px}
+.plan-card-actions svg {width:15px;height:15px}
+.plan-card-actions .plan-details {color:var(--evergreen);margin-left:auto}
+.plan-checks {display:inline-block;margin-left:4px;border-radius:5px;background:#fff3da;color:#89510b;padding:1px 6px;font-size:11px;font-weight:600}
+@container planner (max-width:990px) {
+  .plan-cards {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .plan-totals {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container planner (max-width:675px) {
+  .plan-cards {grid-template-columns:1fr}
+  .plan-metric {padding:13px;gap:7px}
+  .plan-metric:nth-child(n+3) {justify-content:flex-start}
+  .plan-metric:nth-child(n+3) p {margin-top:auto}
+  .plan-metric h2 {font-size:12px;gap:6px}
+  .plan-metric svg {width:16px;height:16px}
+  .plan-metric strong {font-size:clamp(18px,5cqi,23px)}
+  .plan-metric p {font-size:11.5px}
+  .plan-grid-title {align-items:baseline}
+  .plan-totals {gap:10px}
+  .plan-card-actions button {min-height:40px}
+  .plan-card-head {min-height:88px}
+  .plan-date > svg {display:none}
+  .plan-week .toolbar-group {gap:3px}
+  .plan-week .toolbar-group input[type=date] {width:140px}
+  .plan-week .toolbar-group .btn-secondary {padding-inline:9px;margin-left:auto}
+  .plan-week .toolbar-group {width:100%}
+  .weekly-plans .plan-week > .section-heading {padding:13px}
+}
+@container planner (max-width:360px) {
+  .plan-metric h2 svg {display:none}
+  .plan-date .muted {font-size:12px}
+  .plan-week .toolbar-group input[type=date] {width:clamp(110px,40cqi,140px)}
+  .plan-metric strong small {display:block;font-size:11px;margin-bottom:2px}
+  .plan-card-actions {gap:4px 7px;padding-inline:10px}
+  .plan-card-actions button {font-size:12px}
+  .plan-card-actions .plan-action {padding-inline:8px}
+}
+.plan-sector {width:min(100%,440px)}
+.plan-line,.plan-input {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:14px 0;border-top:1px solid var(--line)}
+.plan-line > div:first-child {flex:1 1 230px;min-width:0}
+.plan-input {align-items:end}
+.plan-input > label:first-child {flex:2 1 210px;min-width:0}
+.plan-input > label:nth-child(2) {flex:1 1 105px;min-width:0}
+.plan-line p,.plan-activities p,.plan-links p {font-size:13px;line-height:1.6;color:var(--quiet);margin:2px 0}
+.plan-activities,.plan-bars,.plan-carry {display:grid;gap:8px;margin:12px 0}
+.plan-line small,.plan-activities small {display:block;color:var(--quiet)}
+.plan-figures {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,156px),1fr));gap:10px}
+.plan-figures > div,.plan-links {background:#f2f8f5;border:1px solid var(--line);padding:13px;border-radius:10px;font-size:13px}
+.plan-links {margin:10px 0 16px}
+.plan-links > div {margin-top:12px}
+.plan-figures strong {display:block;font-size:18px;color:var(--ink);margin-top:4px}
+.weekly-plans summary,.plan-summary summary,.plan-links summary {cursor:pointer;font-weight:650;color:#145344;padding:6px 0}
+.plan-bars > div {display:grid;align-items:center;grid-template-columns:minmax(90px,1fr) 2fr auto;gap:12px;font-size:13px}
+.plan-bars progress {accent-color:#09785c;width:100%;height:10px;min-width:0}
+.weekly-plans .table-wrap {max-width:100%;overflow-x:auto}
+.weekly-plans .table-wrap th {white-space:nowrap}
+@media(max-width:620px) {
+  .weekly-plans .tabs {display:grid;grid-template-columns:1fr 1fr}
+  .weekly-plans .tabs .tab {white-space:normal;min-width:0;height:auto;padding:9px 4px;font-size:12px}
+  .weekly-plans .section-heading,.weekly-plans .panel-header {flex-wrap:wrap;gap:10px}
+  .plan-bars > div {grid-template-columns:100px 1fr auto}
+  .plan-carry button {white-space:normal;height:auto}
+}
+
+/* Clerk's weekly planning register */
+.plan-editor {--register-gap:10px;--register-day:126px;--register-fields:minmax(0,1.25fr) minmax(0,1fr) 82px 102px 78px 125px}
+.plan-editor > .panel-header {padding:20px 22px 0}
+.plan-editor > .help-note {margin:16px 22px 0}
+.page-body .plan-editor > form.stack,.plan-editor > form.stack {padding:20px 22px;gap:17px}
+.plan-editor .form-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+.plan-editor .field,.plan-editor .input,.register-day > div {min-width:0}
+.register-heading,.register-submit,.register-supplies > div {
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap
+}
+.register-heading > div,.register-submit > p {flex:1 1 340px}
+.plan-editor h3 {font-size:16px;letter-spacing:-.015em;margin:0;color:var(--ink)}
+.register-heading p,.register-submit p,.register-supplies p {color:var(--quiet);font-size:13px;margin:3px 0 0}
+.register-empty,.register-production {display:flex;align-items:center;gap:7px;color:#425855;font-size:13px;cursor:pointer}
+.register-empty input,.register-production input {accent-color:var(--evergreen);width:16px;height:16px;flex:none}
+.plan-register {border:1px solid #d7e4df;border-radius:13px;overflow:hidden}
+.register-columns,.register-day,.register-line {display:grid;align-items:center;column-gap:var(--register-gap)}
+.register-columns,.register-day {padding:0 12px}
+.register-columns {grid-template-columns:var(--register-day) var(--register-fields);font-size:12px;font-weight:600;color:#34544d;background:#edf5f1;padding-block:11px}
+.register-day {grid-template-columns:var(--register-day) minmax(0,1fr);border-top:1px solid var(--line)}
+.register-day header {display:grid;gap:1px;justify-items:start;align-self:start;padding:12px 0}
+.register-day header strong {font-size:14px;font-weight:650}
+.register-day header span {font-size:12px;color:var(--quiet)}
+.register-day button {display:inline-flex;align-items:center;justify-content:center;gap:4px;font-size:12.5px;font-weight:600;color:var(--evergreen);cursor:pointer;border-radius:7px}
+.register-day button:disabled {opacity:.38;cursor:default}
+.register-day button:focus-visible {outline:2px solid #318975;outline-offset:2px}
+.register-day button:hover:not(:disabled) {background:var(--tint)}
+.register-day button svg,.register-closure svg {width:15px;height:15px;flex:none}
+.register-day header button {padding:4px 0;margin-top:2px}
+.register-line {grid-template-columns:var(--register-fields);row-gap:8px;padding:12px 0}
+.register-line + .register-line {border-top:1px dashed #cdded7}
+.register-line .field {gap:4px;font-size:13px}
+.register-line .input {font-size:14px;padding:8px 9px;width:100%;min-height:40px;border-radius:7px}
+.register-line .input[readonly] {background:#f6f8f7;color:var(--quiet)}
+.register-line .register-unit {font-size:14px;font-weight:500;color:#435f54}
+.register-production,.register-line small {grid-column:1/-1;color:var(--quiet);font-size:12px}
+.register-frozen {display:flex;align-items:center;gap:10px;flex-wrap:wrap;grid-column:1 / 6;font-size:13px}
+.register-tools {display:flex;align-items:center;gap:4px;justify-content:space-between}
+.register-tools button {min-height:36px;min-width:34px;padding:5px 7px}
+.register-tools button:first-child {background:#f0f6f3}
+.register-tools button:last-child {color:#8e4e44}
+.register-tools button:last-child:hover:not(:disabled) {background:#fff2ee}
+.register-day.is-closed {background:#f7f8f8}
+.register-day.is-closed header strong {color:var(--quiet)}
+.register-closure {display:flex;align-items:center;gap:7px;font-size:13px;color:var(--quiet);padding:9px 0}
+.register-summary {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:18px 12px;padding:17px 20px;background:linear-gradient(113deg,#08483e,#0b6050);color:white;border-radius:12px}
+.register-summary span {display:block;font-size:12.5px;color:#d5efe7}
+.register-summary strong {display:block;font-size:19px;line-height:1.25;margin-top:4px;font-variant-numeric:tabular-nums;letter-spacing:-.025em}
+.register-supplies > div {padding:12px 0;border-top:1px solid var(--line);margin-top:10px;font-size:13px;color:var(--quiet)}
+.register-supplies strong {color:var(--ink)}
+.register-submit .form-actions {border:0;margin:0;padding:0;flex-wrap:wrap}
+@container planner (min-width:941px) {
+  .register-line .field > span:first-child {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+}
+@container planner (max-width:940px) {
+  .register-columns {display:none}
+  .register-day {grid-template-columns:1fr;display:block;padding:0}
+  .register-day header {display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#edf5f1;padding:8px 14px}
+  .register-day header button {margin:0 0 0 auto;min-height:32px}
+  .register-day.is-closed header {background:transparent;padding-bottom:0}
+  .register-line {grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) 76px 95px 78px;margin:0 14px}
+  .register-tools {grid-row:2;grid-column:1/-1;justify-content:flex-end}
+  .register-production {grid-row:2;grid-column:1/3;justify-self:start;z-index:1}
+  .register-closure {margin-inline:14px}
+}
+@container planner (max-width:700px) {
+  .weekly-plans .plan-editor > .panel-header {padding:15px 14px 0}
+  .plan-editor > .help-note {margin:14px 14px 0}
+  .page-body .plan-editor > form.stack,.plan-editor > form.stack {padding:16px 14px}
+  .plan-editor .form-grid {grid-template-columns:minmax(0,1fr)}
+  .register-line {grid-template-columns:repeat(6,minmax(0,1fr));margin:0 10px;gap:10px 7px}
+  .register-line .field {grid-column:span 3}
+  .register-line .field:nth-child(n+3) {grid-column:span 2}
+  .register-line .input {font-size:16px;padding-inline:7px}
+  .register-line .register-unit {display:flex;align-items:center;min-height:40px}
+  .register-tools {grid-row:auto;grid-column:1/-1}
+  .register-production {grid-row:auto;grid-column:1/-1}
+  .register-frozen {grid-column:1/-1}
+  .register-tools button {min-height:40px;min-width:40px}
+  .register-day header {padding:7px 10px}
+  .register-day header button {min-height:38px}
+  .register-summary {grid-template-columns:repeat(2,minmax(0,1fr));padding:14px}
+  .register-summary strong {font-size:17px}
+  .register-submit .form-actions {width:100%}
+  .register-submit .btn {flex:1 0 auto;padding-inline:9px}
+}
+
+/* Separate crews, shared work and the supervisor's daily adjustments */
+.crew-line {grid-column:1/-1;font-size:12px;color:var(--quiet);min-width:0}
+.crew-picker,.crew-summary,.crew-summary label,.crew-day-heading,.crew-review > div {
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;min-width:0
+}
+.crew-picker {font-weight:600;color:var(--ink);font-size:13px;margin-bottom:4px}
+.crew-picker .input,.register-line .crew-picker .input {flex:1 1 200px;min-width:0;max-width:360px;min-height:36px;font-size:13px;padding-block:6px}
+.crew-summary {font-size:13px;color:#425d56;padding:10px 12px;background:#f2f7f5;border-radius:9px}
+.register-day .crew-summary {margin:0 0 12px}
+.crew-summary strong {color:var(--ink);font-variant-numeric:tabular-nums}
+.crew-summary label {gap:7px}
+.crew-summary .input {width:82px;min-height:36px;font-size:14px;padding:5px 8px}
+.crew-summary .badge {margin-left:auto}
+.crew-progress,.crew-history,.crew-review {min-width:0;overflow-wrap:anywhere}
+.crew-day {display:grid;gap:9px;padding-bottom:12px}
+.crew-day-heading,.crew-review > div {justify-content:space-between}
+.crew-day p,.crew-day small,.crew-review,.crew-history p {font-size:13px;color:var(--quiet)}
+.crew-history > div,.crew-review > div {padding-block:10px;border-bottom:1px solid var(--line)}
+@container planner (max-width:940px) {
+  .register-day .crew-summary {margin-inline:10px}
+}
+@container planner (max-width:700px) {
+  .crew-summary {gap:9px 13px}
+  .crew-summary .badge {margin-left:0}
+  .crew-line .input,.register-line .crew-picker .input {font-size:16px}
+}

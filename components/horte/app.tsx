@@ -1,13 +1,14 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
-import { LayoutDashboard, NotebookPen, Truck, UsersRound, Wallet, Banknote, ReceiptText, Sprout, ChartNoAxesCombined, History, Settings2, Leaf, Coffee, Menu, X, ChevronRight, ChevronLeft, CalendarDays, RefreshCw, Plus, CheckCircle2, AlertCircle, LoaderCircle, ArrowUpRight, ShieldCheck, Archive, Warehouse, FlaskConical } from 'lucide-react';
+import { LayoutDashboard, NotebookPen, ClipboardList, Truck, UsersRound, Wallet, Banknote, ReceiptText, Sprout, ChartNoAxesCombined, History, Settings2, Leaf, Coffee, Menu, X, ChevronRight, ChevronLeft, CalendarDays, RefreshCw, Plus, CheckCircle2, AlertCircle, LoaderCircle, ArrowUpRight, ShieldCheck, Archive, Warehouse, FlaskConical } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import type { EstateState, Actor, Action, PageProps, StoreSection, Team } from '@/lib/types';
 import { TEAMS, TEAM_LABELS } from '@/lib/types';
 import { addDays, currency, money, number, todayKampala, mondayOf, weekLabel, prettyDate, hasRole } from '@/lib/format';
 import { emptyState, calculatePayroll, calculateCash, getWeek, plannedPaymentDate } from '@/lib/domain';
 import { overviewDeliveries, overviewLeaf, overviewWages, workDayLabel } from '@/lib/overview';
+import { WorkerAllocationPage } from './weekly-plans';
 import { DirectorDashboard } from './director-dashboard';
 import { WorkCalendarPage, CalendarSummary } from './work-calendar';
 import { reconcilePayroll } from '@/lib/payroll-reconciliation';
@@ -40,6 +41,7 @@ import { clearSharedDeadline, readIdleSession, SessionTimeout, type ActivityCont
 const nav = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'ESTATE' },
   { id: 'calendar', label: 'Work calendar', icon: CalendarDays },
+  { id: 'plans', label: 'Worker allocation', icon: ClipboardList },
   { id: 'analytics', label: 'Analytics', icon: ChartNoAxesCombined },
   { id: 'recruitment', label: 'Recruitment', icon: UsersRound },
   { id: 'register', label: 'Daily register', icon: NotebookPen },
@@ -214,7 +216,7 @@ function Workspace({ onExpire }: { onExpire: () => void }) {
   function openAttention(next:string, target?:AttentionTarget) {
     if(busyRef.current||!nav.some(item=>item.id===next))return;
     navigate(next, target?.storeSection ?? (target?.recordId?.startsWith('feed_') ? 'feeds' : 'crops'));
-    if(target?.weekStart)selectWeek(target.weekStart);
+    if(target?.weekStart && next!=='plans')selectWeek(target.weekStart);
     if(target?.date)setSelectedDate(target.date);
     if(target?.registerSection)setRegisterTeam(target.registerSection);
     if(target?.payrollTab)setPayrollTab(target.payrollTab);
@@ -351,6 +353,7 @@ function Workspace({ onExpire }: { onExpire: () => void }) {
   }
   const props:PageProps={state,actor,dispatch,busy,weekStart,setWeekStart:selectWeek,selectedDate,setSelectedDate,notify,recordId:recordTarget.recordId,initialRecordWeek:recordTarget.weekStart};
   let page=<Overview {...props} navigate={navigate} onNavigate={openAttention}/>;
+  if(view==='plans' && !supervisorOnly)page=<WorkerAllocationPage {...props}/>;
   if(view==='calendar')page=<WorkCalendarPage key={weekStart} {...props} picker={<WeeklyPicker week={weekStart} onChange={selectWeek}/>}/>;
   if(view==='analytics')page=<AnalyticsPage {...props}/>;if(view==='drafts')page=<DraftsPage {...props} onNavigate={openAttention}/>;if(view==='coffee')page=<CoffeePage {...props}/>;if(view==='livestock')page=<LivestockPage {...props} onInvoice={(recordId,date)=>openAttention('production',{productionTab:'Livestock sales',recordId,weekStart:mondayOf(date)})}/>;if(view==='hass')page=<HassPage {...props}/>;if(view==='inputs')page=<StorePage key={recordTarget.recordId ?? "store"} {...props} section={storeSection} onSectionChange={section=>navigate('inputs',section)}/>;if(view==='tea-inputs')page=<TeaInputsPage key="tea" {...props}/>;if(view==='workers')page=<DailyAttendancePage {...props}/>;if(view==='recruitment')page=<RecruitmentPage {...props} openRegister={team=>{setRegisterTeam(team);navigate('register');}}/>;if(view==='register')page=<RegisterPage {...props} initialTeam={registerTeam}/>;if(view==='tea')page=<TeaPage {...props}/>;if(view==='payroll')page=<PayrollPage {...props} initialTab={payrollTab}/>;if(view==='rates')page=<RatesPage {...props}/>;if(view==='expenses')page=<ExpensesPage {...props}/>;if(view==='production')page=<ProductionPage {...props} initialTab={recordTarget.productionTab} openCoffee={()=>navigate('coffee')} openHass={()=>navigate('hass')}/>;if(view==='reports')page=<ReportsPage key={actor.id} />;if(view==='audit')page=<AuditPage {...props}/>;if(view==='settings')page=<SettingsPage {...props} onNavigate={openAttention} onCredentialsChanged={()=>fetchLive(false)}/>;
   if (view === 'receipt-book' && hasRole(actor,'director','manager','clerk')) page = <ReceiptBook state={state} dispatch={dispatch}/>;

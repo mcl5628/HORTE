@@ -1,4 +1,5 @@
 'use client';
+import { ApprovedPlanCosts } from './weekly-plans';
 import { SupplementSummary } from './supplement-summary';
 import { calendarSchedule } from '@/lib/work-calendar';
 import { useEffect, useMemo, useState } from 'react';
@@ -193,6 +194,7 @@ function RequisitionSummary({ report, preview = false }: { report: RequisitionSn
   );
 }
 
+
 export function PayRequisition(props: PageProps & { onTransfers?: (requestId: string) => void }) {
   const { state, actor, weekStart, busy, dispatch, notify } = props;
   const [clock, setClock] = useState(() => new Date());
@@ -328,6 +330,7 @@ export function PayRequisition(props: PageProps & { onTransfers?: (requestId: st
         Official requisitions are issued as manager-approved PDF documents. This screen is a read-only review.
       </div>
       <div className="stack requisition-content">
+        <ApprovedPlanCosts state={state} week={weekStart} today={today}/>
         <Panel className="requisition-panel">
           <div className="section-heading">
             <div>

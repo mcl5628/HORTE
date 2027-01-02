@@ -1,3 +1,4 @@
+import { sectorNames, type PlanSector } from './weekly-plans';
 import { money, number } from './format';
 import { TEAM_LABELS, CROP_LABELS, type Role, type Team, type Crop, type AuditEvent, type EstateState, type ReturnRequest } from './types';
 import { livestockUnits, movements, products, type LivestockEntry, type LivestockPrice } from './livestock';
@@ -56,6 +57,12 @@ const labels: Record<string, string> = {
   'expense.save': 'Expense recorded or corrected',
   'expense.approve': 'Expense approved by manager',
   'expense.pay': 'Expense payment recorded',
+  'plan.save':'Worker allocation draft saved',
+  'plan.submit':'Worker allocation submitted',
+  'plan.review':'Worker allocation reviewed',
+  'plan.allocate':'Daily crew allocation revised',
+  'plan.progress':'Daily work progress recorded',
+  'plan.exception':'Worker allocation exception explained',
   'hass.price': 'Hass selling price set',
   'coffee.price': 'Coffee selling price set',
   'sale.review': 'Coffee sale or payment reviewed',
@@ -250,6 +257,11 @@ export function auditBrief(event: AuditEvent, state: EstateState) {
     case 'expense.pay': return `${textValue(row.supplier)} · ${money(value)} paid on ${textValue(context.date)}${reference ? ` · ${reference}` : ''}`;
     case 'receipt.print': return textValue(row.reference);
     case 'sale.void': return textValue(row.reference) + ' · ' + textValue((row.voided as {reason?:string})?.reason);
+    case 'plan.save': case 'plan.submit': case 'plan.review': case 'plan.progress': case 'plan.allocate': case 'plan.exception': {
+      const record=row.record as Record<string,unknown> | undefined;
+      return describe(sectorNames[row.sector as PlanSector],row.workDate || row.weekStart,record?.supervisor,record?.reference,
+        context.decision,record?.status,record?.feedback || record?.correction || record?.reason || record?.amendment || record?.note);
+    }
     case 'hass.price':
     case 'coffee.price': return textValue(row.product) + ' · ' + money(Number(row.price)) + ' per ' + textValue(row.unit);
     case 'sale.review': return [row.buyer, context.decision, money(Number(context.amount || 0)), context.reference, context.reason].filter(Boolean).join(' · ');

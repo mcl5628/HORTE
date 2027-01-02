@@ -1,3 +1,5 @@
+import { crewAvailability, crewCount, currentAllocation } from './plan-crews';
+import { planClosure, sectorNames } from './weekly-plans';
 import { activeRecipient, DIRECT_TRANSFER, mobileWages, receivesTransfer, totalSent } from './mobile-money';
 import { closure, calendarSchedule } from './work-calendar';
 import type { Actor, EstateState, StoreSection, Team } from './types';
@@ -19,7 +21,7 @@ export interface AttentionItem {
   id: string;
   title: string;
   detail: string;
-  view: 'register' | 'recruitment' | 'tea' | 'tea-inputs' | 'inputs' | 'coffee' | 'hass' | 'livestock' | 'production' | 'expenses' | 'payroll' | 'drafts';
+  view: 'plans' | 'register' | 'recruitment' | 'tea' | 'tea-inputs' | 'inputs' | 'coffee' | 'hass' | 'livestock' | 'production' | 'expenses' | 'payroll' | 'drafts';
   actionLabel: string;
   count: number;
   /** Stable identities of the individual records represented by a grouped alert. */
@@ -66,6 +68,34 @@ export function buildAttention(state: EstateState, actor: Actor, now = new Date(
       view: 'inputs', actionLabel: 'Open Store', count: 1, severity: 'warning' }));
   const isClerk = actor.roles.includes('clerk'), isManager = actor.roles.includes('manager');
   const mobile: AttentionItem[] = [];
+  for (const plan of state.weeklyPlans || []) {
+    const {draft,approved,progress,weekStart,sector,id,workDate}=plan;
+    if (!workDate || workDate>today) continue;
+    const open=workDate===today && !planClosure(state,sector,today);
+    const review=isManager && draft?.submitted && !draft.returned;
+    const returned=isClerk && open && draft?.returned;
+    if (isClerk && open && approved) {
+      const daily=approved.tasks.filter(t=>t.date===today);
+      if (daily.length && !closure(state,today)) {
+        const {confirmed,present}=crewAvailability(state,week,sector,today,today,now);
+        const assigned=crewCount(daily,currentAllocation(plan,today)?.assignments);
+        if (confirmed && present!==null && present!==assigned) mobile.push({
+          id:'allocation:'+id,title:sectorNames[sector]+' · Check crew allocation',
+          detail:assigned+' allocated · '+present+' present today. Check the supervisor’s revised split.',
+          view:'plans',target:{weekStart,recordId:id},actionLabel:'Review crews',severity:'warning',
+          ...group([id+':'+today+':'+assigned+':'+present]),expiresAt:instant(addDays(today,1),'00:00'),
+        });
+      }
+    }
+    const due=isClerk && open && approved?.tasks.filter(t=>t.date===today && !progress.some(p=>p.taskId===t.id));
+    if (review || returned || (due && due.length)) mobile.push({
+      id:'plan:'+id,title:sectorNames[sector]+' · '+(review?'Allocation awaiting approval':returned?'Allocation returned':'Progress due'),
+      detail:prettyDate(workDate)+' · '+(review?draft!.supervisor:returned?draft!.feedback!:'Record the supervisor’s daily results.'),
+      view:'plans',target:{weekStart,recordId:id},actionLabel:'Open allocation',severity:'warning',
+      ...(!review && {expiresAt:instant(addDays(today,1),'00:00')}),
+      ...group([id+':'+plan.version]),
+    });
+  }
   for (const entry of state.feedEntries ?? []) {
     if (!belongsToWeek(entry.date)) continue;
     if (!(isManager && entry.status === 'pending') && !(isClerk && entry.status === 'returned')) continue;

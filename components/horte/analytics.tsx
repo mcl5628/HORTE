@@ -1,4 +1,5 @@
 'use client';
+import { PlanSummary } from './weekly-plans';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Egg, Milk, PawPrint } from 'lucide-react';
 import { EGGS_PER_TRAY, eggLabel } from '@/lib/eggs';
@@ -205,6 +206,7 @@ function LivestockAnalytics({data,customPeriod}: {data: AnalyticsResult; customP
   </>;
 }
 
+
 export function AnalyticsPage({state,actor,weekStart,initialRecordWeek}:PageProps) {
   const today=todayKampala();
   const week=analyticsWeek(today,initialRecordWeek ?? weekStart);
@@ -281,6 +283,7 @@ export function AnalyticsPage({state,actor,weekStart,initialRecordWeek}:PageProp
           {[row.opening,row.harvest,row.legacy,row.sold,row.restored,row.closing,row.reserved,row.available].map((v,i)=><td key={i}>{number(v,3)}</td>)}
         </tr>)}</tbody></table></div>}
     </ChartPanel>
+    {!range && state.weeklyPlans?.some(p=>p.weekStart===week.from) && <PlanSummary state={state} week={week.from} today={today}/>}
     <LivestockAnalytics data={data} customPeriod={!!range}/>
     <section className="analytics-pending"><div className="analytics-pending-head"><div><span className="analytics-pending-icon"><LockKeyhole size={18}/></span><div><h2>Completion & review</h2><p>Items needing action are separate from approved financial and production totals.</p></div></div><span>{pendingTotal} pending</span></div><div className="analytics-pending-grid">{[{name:'Expenses',count:data.pending.expenses},{name:'Foods',count:data.pending.foods},{name:'Coffee',count:data.pending.coffee},{name:'Hass',count:data.pending.hass},{name:'Livestock',count:data.pending.livestock},{name:'Pay requisitions',count:data.pending.requisitions},{name:'Daily leaf reports',count:data.pending.reports},{name:'Factory receipts',count:data.pending.factoryReceipts}].map(s=><div key={s.name}><span>{s.name}</span><strong>{s.count}</strong></div>)}</div><p className="analytics-mini-note">Past drafts remain assigned to their original activity week. Unapproved entries do not appear in approved totals. Missing daily reports are counted only on working days with registered pluckers.</p></section>
     <div className="analytics-recordstrip" aria-label="Estate record and audit counts">{[

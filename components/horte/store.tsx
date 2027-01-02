@@ -7,6 +7,7 @@ import { stages } from '@/lib/animals';
 import { feedBalances, feedForecast, feedPerformance, feedKg, feedingBatches, feedingTaken, feedRegisterCsv, feedingSessions, feedTitle, rationCoverage, type FeedEntry } from '@/lib/feed';
 import { exportCSV, mondayOf, money, number, prettyDate, todayKampala } from '@/lib/format';
 import { inputLedger } from '@/lib/tea-inputs';
+import { PlanSupplies } from './weekly-plans';
 import { Foods } from './foods';
 import type { PageProps, StoreSection } from '@/lib/types';
 import { TeaInputsPage } from './tea-inputs';
@@ -39,6 +40,7 @@ export function StorePage({ section, onSectionChange, ...props }: PageProps & {
           {count > 0 && <span aria-label={count + ' open records'}>{count}</span>}
         </button>)}
     </div>
+    {section !== 'foods' && <PlanSupplies state={state} week={props.weekStart} today={props.actor.today || todayKampala()} feed={section==='feeds'}/>}
     {section === 'foods' ? <Foods {...props}/> : section === 'feeds' ? <FeedStore {...props}/> : <TeaInputsPage {...props} store/>}
   </>;
 }

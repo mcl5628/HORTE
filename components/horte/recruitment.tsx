@@ -7,6 +7,8 @@ import { TEAMS, TEAM_LABELS, type PageProps, type Person, type Team } from '@/li
 import { casualClock, casualFirstWorkDate, casualNumber, isDailyTeam, nextCasualSequence, recruitmentOpen } from '@/lib/casual-register';
 import { pluckerNumber, pluckerRecruitmentOpen, pluckerRecruitmentWeek, pluckerFirstWorkDate, pluckerSequence, misplacedPluckers } from '@/lib/plucker-register';
 import { hasRole, prettyDate, weekLabel, addDays } from '@/lib/format';
+import { crewRequired } from '@/lib/plan-comparisons';
+import { weekPlan } from '@/lib/weekly-plans';
 import { Badge, Button, Empty, Field, Help, Input, Modal, PageHeading, Panel, Select, Stat } from './ui';
 
 function confirmMatches(matches: Person[]) {
@@ -101,6 +103,15 @@ export function RecruitmentPage(props: PageProps & { openRegister: (team: Team) 
     {manager && editing && <NameCorrection {...props} person={editing} close={()=>setEditing(undefined)} />}
     <PageHeading eyebrow="ESTATE WORKFORCE" title="Recruitment" description="Create a worker once. Their name and weekly ID appear automatically in the correct daily register." />
     <div className="recruitment-week"><div><span className="muted">{team ? `${TEAM_LABELS[team]} recruitment week` : 'Casual recruitment week'}</span><strong>{weekLabel(week)}</strong></div><div className="recruitment-clock"><span className="muted">Uganda time</span><strong>{clock.localTime.slice(0,5)}</strong><Badge tone={final ? 'neutral' : 'green'}>{final ? 'Approved · locked' : 'Weekly register'}</Badge></div></div>
+    {TEAMS.some(t=>weekPlan(state,weekFor(t),t)?.approved) && <Help>
+      <strong>Approved peak crew by sector</strong>
+      <div className="toolbar-group">{TEAMS.map(t=>{
+        const plan=weekPlan(state,weekFor(t),t)?.approved;
+        if (!plan) return null;
+        const count=workers.filter(p=>p.team===t).length, needed=crewRequired(plan.tasks);
+        return <Badge key={t} tone={count>needed?'amber':'green'}>{TEAM_LABELS[t]} · {count} recruited / {needed} planned</Badge>;
+      })}</div>
+    </Help>}
     <div className="stat-grid recruitment-stats">{TEAMS.map(t => <Stat key={t} label={TEAM_LABELS[t]} value={workers.filter(p => p.team === t).length} note={<><span>{canRecruit(t) ? 'Recruitment open' : 'Recruitment closed'}</span> · {nextId(t)} next{weekFor(t)!==casualWeek&&<><br/>{weekLabel(weekFor(t))}</>}</>} />)}</div>
     <Panel className="recruitment-card"><div className="recruitment-card-heading"><div className="recruitment-mark"><UserRoundPlus size={23}/></div><div><h2>Create worker</h2><p className="muted">The worker ID, week and recruitment date are generated automatically.</p></div>{team && <Badge tone={open ? 'green' : 'amber'}>{open ? 'Open' : 'Closed'}</Badge>}</div>
       {clerk ? <form className="stack recruitment-form" onSubmit={create}>

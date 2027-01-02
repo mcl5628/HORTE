@@ -1,3 +1,4 @@
+import { applyPlanAction } from './weekly-plans';
 import { assertWorkDate, calendarConflict, calendarSchedule, closure } from './work-calendar';
 import { cleanWorkerName, confirmDistinctWorkers, nameCorrectionLocked, recruitmentMatches } from './recruitment';
 import { activeRecipient, mobileWages, receivesTransfer, receivingManagers, requestTransfers, transactionKey, transferReferenceUsed, transferTotals, totalSent, withdrawalAllowance, withdrawalQuote } from './mobile-money';
@@ -45,7 +46,7 @@ export function emptyState(): EstateState {
   return {
     schemaVersion: 1, people: [], attendance: [], weighings: [], rates: [],
     deliveries: [], dailyPluckingReports: [], morningPluckerMarks: [], morningPluckerReports: [], receipts: [], weeks: [], cash: [], payments: [], counts: [],
-    expenses: [], foodEntries: [], foodDailyReports: [], coffeeEntries: [], coffeePrices: [], coffeeTransactions: [], hassPrices: [], hassTransactions: [], hassEntries: [], livestockEntries: [], livestockPrices: [], feedPlans: [], feedEntries: [], teaInputEntries: [], sales: [], production: [], audit: [], members: [],
+    expenses: [], foodEntries: [], foodDailyReports: [], weeklyPlans: [], coffeeEntries: [], coffeePrices: [], coffeeTransactions: [], hassPrices: [], hassTransactions: [], hassEntries: [], livestockEntries: [], livestockPrices: [], feedPlans: [], feedEntries: [], teaInputEntries: [], sales: [], production: [], audit: [], members: [],
   };
 }
 
@@ -877,6 +878,7 @@ const ACTION_ROLES: Record<string, Role[]> = {
   'coffee.save': ['clerk'], 'coffee.approve': ['manager'], 'coffee.return': ['manager'], 'coffee.cancel': ['clerk'],
   'livestock.record': ['clerk'], 'livestock.handover': ['manager'], 'livestock.price': ['manager'],
   'livestock.review': ['manager'], 'livestock.receive': ['director'], 'livestock.recover': ['director'], 'livestock.resolve': ['director'],
+  'plan.save':['clerk'], 'plan.submit':['clerk'], 'plan.review':['manager'], 'plan.progress':['clerk'], 'plan.allocate':['clerk'], 'plan.exception':['clerk'],
   'hass.save': ['clerk'], 'hass.approve': ['manager'], 'hass.return': ['manager'], 'hass.cancel': ['clerk'],
   'teaInput.save': ['clerk'], 'teaInput.approve': ['manager'], 'teaInput.return': ['manager'], 'teaInput.cancel': ['clerk'],
   'feed.plan': ['manager'], 'feed.save': ['clerk'], 'feed.approve': ['manager'], 'feed.return': ['manager'], 'feed.cancel': ['clerk'],
@@ -1190,6 +1192,24 @@ export function applyAction(state: EstateState, action: Action, actor: Actor, cl
       }
       livestockSummary(entries);
       audit(before, entry, coffeeFund ? {fund:'coffee'} : undefined);
+      break;
+    }
+    case 'plan.save':
+    case 'plan.submit':
+    case 'plan.review':
+    case 'plan.allocate':
+    case 'plan.progress':
+    case 'plan.exception': {
+      const {before,after}=applyPlanAction(next,action,actor,weekDate(payload.weekStart),now,(sector,day)=>payableRate(next,sector,day));
+      const changed=(plan:typeof before)=> {
+        if (!plan) return null;
+        const {id,version,sector,weekStart,workDate}=plan;
+        const record=action.type==='plan.progress'?plan.progress.find(r=>r.taskId===payload.taskId)
+          :action.type==='plan.allocate'?plan.allocations?.findLast(a=>a.date===payload.date)
+          :action.type==='plan.exception'?plan.exceptions.at(-1):plan.draft ?? plan.approved;
+        return {id,version,sector,weekStart,workDate,record};
+      };
+      audit(changed(before),changed(after),{decision:payload.decision});
       break;
     }
     case 'hass.save':

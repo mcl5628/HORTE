@@ -1827,3 +1827,32 @@ test('authenticated farm reports use session scope and never write records, appr
   assert.equal((await fetchReport(invalid)).status,400);
   assert.deepEqual([db.revision(),db.rowCount('audit_log'),db.rowCount('estate_records')],before);
 });
+
+test('daily allocation and approval survive reopening the local database',async t=>{
+  const db=await fixture(t);
+  const workDate=(await read(clerk)).body.actor.today!;
+  const weekStart=mondayOf(workDate);
+  const key={weekStart,workDate,sector:'poultry'};
+  const action={type:'plan.submit',payload:{...key,supervisor:'Supervisor',reference:'Poultry p.12',
+    tasks:[{activity:'Collect eggs',location:'Unit A',production:true,target:180,date:workDate,workers:1}]}};
+  assert.equal((await save(manager,action,db.revision())).status,400);
+  assert.equal((await save(clerk,action,db.revision())).status,200);
+  const draft=(await read(manager)).body.state.weeklyPlans![0];
+  const review={type:'plan.review',payload:{...key,version:draft.version,decision:'approve'}};
+  assert.equal((await save(clerk,review,db.revision())).status,400);
+  assert.equal((await save(manager,review,db.revision())).status,200);
+  const approved=(await read(clerk)).body.state.weeklyPlans![0];
+  const adjust={type:'plan.allocate',payload:{...key,date:workDate,version:approved.version,available:0,
+    reason:'No staff available',reference:'Book 3',assignments:[{taskId:approved.approved!.tasks[0].id,workers:0}]}};
+  assert.equal((await save(manager,adjust,db.revision())).status,400);
+  assert.equal((await save(clerk,adjust,db.revision())).status,200);
+  closeDatabase(db.directory);
+  const restored=(await read(owner)).body.state.weeklyPlans![0];
+  assert.equal(restored.workDate,workDate);
+  assert.equal(restored.allocations?.[0].assignments[0].workers,0);
+  assert.equal(restored.approved?.tasks[0].workers,1);
+  assert.equal(restored.approved?.reference,'Poultry p.12');
+  assert.equal(restored.approved?.tasks[0].unit,'eggs');
+  assert.ok(restored.approved?.approved);
+  assert.equal(restored.draft,undefined);
+});

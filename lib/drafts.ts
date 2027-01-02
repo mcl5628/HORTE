@@ -1,3 +1,4 @@
+import { sectorNames, planStatus } from './weekly-plans';
 import type { Actor, EstateState, StoreSection, Team } from './types';
 import { addDays, prettyDate, weekDates, weekLabel } from './format';
 import { calculatePayroll, deliveryFieldKg, requisitionsForWeek, daysAfterPayroll } from './domain';
@@ -6,7 +7,7 @@ import { feedTitle } from './feed';
 import { movements, products, livestockFinanceTab } from './livestock';
 import { currentWorkWeek, workWeekOf } from './work-weeks';
 
-export type DraftKind = 'morning' | 'food' | 'coffee' | 'hass' | 'tea-input' | 'feed' | 'livestock' | 'expense' | 'requisition' | 'payroll' | 'leaf' | 'receipt';
+export type DraftKind = 'plan' | 'morning' | 'food' | 'coffee' | 'hass' | 'tea-input' | 'feed' | 'livestock' | 'expense' | 'requisition' | 'payroll' | 'leaf' | 'receipt';
 export interface DraftTarget {
   storeSection?: StoreSection;
   weekStart?: string; date?: string; recordId?: string; registerSection?: Team | 'staff';
@@ -15,10 +16,10 @@ export interface DraftTarget {
 export interface DraftItem {
   id: string; sourceId?: string; kind: DraftKind; weekStart: string; date?: string;
   title: string; detail: string; status: string; amount?: number; quantityKg?: number;
-  view: 'coffee' | 'hass' | 'tea-inputs' | 'inputs' | 'livestock' | 'production' | 'expenses' | 'payroll' | 'register' | 'tea'; target: DraftTarget;
+  view: 'plans' | 'coffee' | 'hass' | 'tea-inputs' | 'inputs' | 'livestock' | 'production' | 'expenses' | 'payroll' | 'register' | 'tea'; target: DraftTarget;
 }
 export const DRAFT_KIND_LABELS: Record<DraftKind, string> = {
-  morning: 'Plucker morning attendance', food: 'Food records', coffee: 'Coffee records', hass: 'Hass operations', 'tea-input': 'Crop inputs', feed: 'Poultry feed', expense: 'Expenses', requisition: 'Pay requisitions',
+  plan:'Worker allocation', morning: 'Plucker morning attendance', food: 'Food records', coffee: 'Coffee records', hass: 'Hass operations', 'tea-input': 'Crop inputs', feed: 'Poultry feed', expense: 'Expenses', requisition: 'Pay requisitions',
   livestock: 'Livestock', payroll: 'Weekly payroll', leaf: 'Leaf reports', receipt: 'Factory receipts',
 };
 
@@ -29,6 +30,11 @@ export function previousWeekDrafts(state: EstateState, actor: Actor, now = new D
   const oldDate = (date: string) => workWeekOf(date) < current;
   const add = (item: DraftItem) => { if (item.weekStart < current) drafts.push(item); };
 
+  for (const plan of state.weeklyPlans || []) {
+    const {id,sector,draft,weekStart}=plan;
+    if (actor.roles.includes('manager') && plan.workDate && draft?.submitted && !draft.returned) add({date:plan.workDate,id:'plan:'+id,sourceId:id,kind:'plan',weekStart,title:sectorNames[sector],
+      detail:draft.supervisor+' · '+draft.reference,status:planStatus(plan),view:'plans',target:{weekStart,recordId:id}});
+  }
   for (const entry of state.hassTransactions ?? []) {
     if (entry.status!=='pending' || !oldDate(entry.date)) continue;
     const weekStart=workWeekOf(entry.date);

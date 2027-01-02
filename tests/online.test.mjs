@@ -318,7 +318,7 @@ test('hosted login, director access, member roles, revision checks and logout', 
     assert.equal(second.email,email);
     assert.equal(second.name,'New manager');
     assert.equal((await get(afterReset)).status,403);
-    await t.test('hosted coffee handovers and direct Hass receipts persist across authenticated requests',async()=>{
+    await t.test('hosted daily allocations, coffee handovers and direct Hass receipts persist across authenticated requests',async()=>{
       async function write(session,type,payload) {
         const {revision}=await (await get(session)).json();
         const result=await post(session,{revision,action:{type,payload},operationId:crypto.randomUUID()});
@@ -361,6 +361,28 @@ test('hosted login, director access, member roles, revision checks and logout', 
       assert.equal(refreshed.sales.find(s=>s.id===receipt.saleId).received,20000);
       assert.equal(refreshed.coffeeTransactions.length,saved.coffeeTransactions.length);
       assert.match(JSON.stringify(await onlineSnapshot(db)),/HASS-DIRECT-1/);
+      day.setUTCDate(day.getUTCDate()+1-day.getUTCDay());
+      const workDate=second.today;
+      const planKey={weekStart:day.toISOString().slice(0,10),workDate,sector:date===workDate?'coffee':'cattle'};
+      const proposed=await write(replacement,'plan.submit',{...planKey,supervisor:'Field supervisor',reference:'Book 1',
+        tasks:[{activity:'Harvest',date:workDate,location:'Block A',workers:2,target:20,production:true}]});
+      await write(next,'plan.review',{...planKey,version:proposed.weeklyPlans[0].version,decision:'approve'});
+      const savedPlan=(await (await get(director)).json()).state.weeklyPlans[0];
+      assert.equal(savedPlan.approved.reference,'Book 1');
+      assert.equal(savedPlan.approved.tasks[0].target,20);
+      assert.equal(savedPlan.draft,undefined);
+      const care={weekStart:planKey.weekStart,workDate,sector:'poultry'};
+      const book=await write(replacement,'plan.submit',{...care,supervisor:'Supervisor',reference:'Book 2',
+        tasks:[{id:'draft_feed',date:workDate,activity:'Feed',location:'Unit A',workers:2,target:6,unit:'kg'},
+          {date:workDate,activity:'Collect eggs',sharedWith:'draft_feed',workers:2,target:120,production:true,location:'Unit A'}]});
+      const careState=await write(next,'plan.review',{...care,decision:'approve',version:book.weeklyPlans.find(p=>p.sector==='poultry').version});
+      const poultryPlan=careState.weeklyPlans.find(p=>p.sector==='poultry');
+      await write(replacement,'plan.allocate',{...care,date:workDate,version:poultryPlan.version,reason:'Leave',reference:'Page 5',
+        available:1,assignments:poultryPlan.approved.tasks.map(t=>({taskId:t.id,workers:1}))});
+      const recorded=(await (await get(director)).json()).state.weeklyPlans.find(p=>p.sector==='poultry');
+      assert.equal(recorded.allocations[0].assignments[1].workers,1);
+      assert.equal(recorded.approved.tasks[1].sharedWith,recorded.approved.tasks[0].id);
+      assert.equal(recorded.approved.tasks[1].workers,2);
     });
     unavailable=true;
     assert.equal((await manage('reset',{password:temp})).status,409);

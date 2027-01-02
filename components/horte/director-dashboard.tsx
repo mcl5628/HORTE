@@ -5,12 +5,13 @@ import { ArrowUpRight, Banknote, Bell, CalendarDays, ChevronRight, CircleCheck, 
 import { Pie, PieChart, Tooltip } from 'recharts';
 import type { AttentionTarget } from '@/lib/attention';
 import { directorDashboard, type DirectorReport } from '@/lib/director-dashboard';
-import { currency, money, number, prettyDate, weekLabel } from '@/lib/format';
+import { currency, money, number, prettyDate, todayKampala, weekLabel } from '@/lib/format';
 import { workDayLabel } from '@/lib/overview';
 import { TEAM_LABELS, type PageProps, type Team } from '@/lib/types';
 import { Badge, Button, PageHeading, Panel } from './ui';
 import { ReconciliationSummary } from './payroll-reconciliation';
 import { DIRECT_TRANSFER, totalSent } from '@/lib/mobile-money';
+import { PlanSummary } from './weekly-plans';
 import { coffeeLedger } from '@/lib/coffee-sales';
 import { livestockSummary } from '@/lib/livestock';
 import { animalRegister } from '@/lib/animals';
@@ -225,6 +226,7 @@ export function DirectorDashboard({ state, actor, weekStart, setWeekStart, onNav
       </section>
       <WatchList report={r} weekStart={weekStart} open={onNavigate}/>
     </div>
+    <PlanSummary state={state} week={weekStart} today={actor.today || todayKampala()} open={()=>open('plans')}/>
     {hassPending.length>0 && <Panel className="director-card">
       <div className="director-head"><h2>Hass · direct buyer payments</h2>
         <Button variant="ghost" onClick={()=>onNavigate('production',{productionTab:'Crop sales',recordId:hassPending[0].id})}>Review Hass sales <ArrowUpRight size={15}/></Button>
